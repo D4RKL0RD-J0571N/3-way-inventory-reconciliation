@@ -156,15 +156,26 @@ public static class ReceivingPipeline
         ClosureTemplateData templateData = ClosureTemplateReader.ReadDeclaredItems(closurePath, options.SafetyGuard);
         if (options.SupplierPackingListOverrides.Count > 0)
         {
+            var appliedUnitsKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var appliedCartonKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             IReadOnlyList<DeclaredItem> updatedItems = templateData.DeclaredItems.Select(item =>
             {
                 string key = OpenXmlCellHelper.NormalizeMaterialCode(item.MaterialCode);
                 if (!options.SupplierPackingListOverrides.TryGetValue(key, out SupplierPackingListOverride? imported))
                     return item;
+
+                int? nextUnits = item.PackingListUnits;
+                if (imported.Units.HasValue)
+                    nextUnits = appliedUnitsKeys.Add(key) ? imported.Units.Value : 0;
+
+                int nextCartons = item.DeclaredCartons;
+                if (imported.Cartons.HasValue)
+                    nextCartons = appliedCartonKeys.Add(key) ? imported.Cartons.Value : 0;
+
                 return item with
                 {
-                    PackingListUnits = imported.Units ?? item.PackingListUnits,
-                    DeclaredCartons = imported.Cartons ?? item.DeclaredCartons
+                    PackingListUnits = nextUnits,
+                    DeclaredCartons = nextCartons
                 };
             }).ToList();
             templateData = templateData with { DeclaredItems = updatedItems };
@@ -196,8 +207,23 @@ public static class ReceivingPipeline
         ComparisonSummary summary = DiscrepancyClassifier.CompareMerchandise(templateData.DeclaredItems, physicalItems);
 
         // Enrich discrepancy items with BOM proportional child SKU distribution, canonical packaging, and curves
-        var declMap = templateData.DeclaredItems.ToDictionary(d => OpenXmlCellHelper.NormalizeMaterialCode(d.MaterialCode), StringComparer.OrdinalIgnoreCase);
-        var qcMap = qcReport.Items.Where(q => !q.IsChildSku).ToDictionary(q => OpenXmlCellHelper.NormalizeMaterialCode(q.MaterialCode), StringComparer.OrdinalIgnoreCase);
+        var declMap = new Dictionary<string, DeclaredItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (DeclaredItem declEntry in templateData.DeclaredItems)
+        {
+            string norm = OpenXmlCellHelper.NormalizeMaterialCode(declEntry.MaterialCode);
+            if (norm.Length > 0)
+                declMap.TryAdd(norm, declEntry);
+        }
+
+        var qcMap = new Dictionary<string, QcInspectionItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (QcInspectionItem qcEntry in qcReport.Items)
+        {
+            if (qcEntry.IsChildSku)
+                continue;
+            string norm = OpenXmlCellHelper.NormalizeMaterialCode(qcEntry.MaterialCode);
+            if (norm.Length > 0)
+                qcMap.TryAdd(norm, qcEntry);
+        }
         var enrichedItems = new List<DiscrepancyItem>(summary.Items.Count);
 
         foreach (var item in summary.Items)

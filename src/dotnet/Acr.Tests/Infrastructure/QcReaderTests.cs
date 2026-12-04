@@ -429,6 +429,38 @@ public sealed class QcReaderTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void Read_Row5Headers_ExtractsAllItemsStartingAtRow6()
+    {
+        string path = Path.Combine(_tempRoot, "row5_headers_qc.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
+        {
+            SheetData sd = InitializeSingleSheetWorkbook(doc, "CONTROL DATA");
+            sd.AppendChild(BuildRow(3, ("I3", "CONTENEDOR"), ("J3", "290"), ("M3", "NACIONALIZACIÓN:"), ("N3", "4100002357")));
+            sd.AppendChild(BuildRow(5,
+                ("A5", "Numero de Linea"), ("B5", "Tarima"), ("C5", "CATEGORIA"),
+                ("D5", "Material proveedor"), ("E5", "Material"), ("L5", "UM"),
+                ("M5", "DESCRIPCIÓN"), ("AC5", "BULTOS ENTEROS"),
+                ("AD5", "UNIDADES POR BULTOS COMPLETOS"), ("AG5", "TOTAL DE BULTOS"),
+                ("AH5", "TOTAL DE UNIDADES")));
+            sd.AppendChild(BuildRow(6,
+                ("A6", "1"), ("B6", "1"), ("C6", "CABALLERO"),
+                ("D6", "C02-03-72"), ("E6", "1423606"), ("L6", "PRK"),
+                ("M6", "PP 1281855 CAB CAMISA POLO NEGR"), ("AC6", "23"),
+                ("AD6", "48"), ("AG6", "23"), ("AH6", "1104")));
+            doc.WorkbookPart!.Workbook!.Save();
+        }
+
+        QcInspectionReport report = QcReader.Read(path, _testingGuard);
+
+        Assert.Equal("290", report.ContainerId);
+        Assert.Equal("4100002357", report.Metadata["nationalization_po"]);
+        Assert.Single(report.Items);
+        Assert.Equal("1423606", report.Items[0].MaterialCode);
+        Assert.Equal(1104, report.TotalCalculatedUnits);
+        Assert.Equal(23, report.TotalCalculatedCartons);
+    }
+
     private static SheetData InitializeSingleSheetWorkbook(SpreadsheetDocument doc, string sheetName)
     {
         WorkbookPart wbPart = doc.AddWorkbookPart();

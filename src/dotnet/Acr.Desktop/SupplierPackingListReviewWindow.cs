@@ -1,13 +1,13 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
-using System.IO;
-using CommunityToolkit.Mvvm.ComponentModel;
 using Acr.Core.Models;
 using Acr.Infrastructure.Excel;
 using Acr.Infrastructure.Receiving;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Acr.Desktop;
 
@@ -18,6 +18,8 @@ public sealed class SupplierPackingListReviewWindow : Window
     private readonly ObservableCollection<PackingListReviewRow> _rows;
     private readonly string _sourceFile;
     private readonly HashSet<string> _validTargetCodes;
+    private readonly IReadOnlyDictionary<string, DeclaredItem> _declaredByCode;
+    private readonly IReadOnlyDictionary<string, QcInspectionItem> _qcByCode;
 
     public IReadOnlyDictionary<string, SupplierPackingListOverride>? AcceptedOverrides { get; private set; }
 
@@ -29,85 +31,122 @@ public sealed class SupplierPackingListReviewWindow : Window
     {
         _sourceFile = sourceFile;
         Title = "Revisar Packing List del proveedor";
-        Width = 1200;
-        Height = 600;
-        MinWidth = 900;
-        MinHeight = 420;
+        Width = 1280;
+        Height = 640;
+        MinWidth = 960;
+        MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.CanResize;
 
-        var declaredByCode = declaredItems
-            .GroupBy(x => NormalizeMaterialCode(x.MaterialCode), StringComparer.OrdinalIgnoreCase)
-            .Where(x => x.Key.Length > 0)
-            .ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase);
-        _validTargetCodes = declaredByCode.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var declaredByVendorCode = declaredItems
-            .Where(x => !string.IsNullOrWhiteSpace(x.VendorMaterial))
-            .GroupBy(x => NormalizeMaterialCode(x.VendorMaterial!), StringComparer.OrdinalIgnoreCase)
-            .Where(x => x.Key.Length > 0)
-            .ToDictionary(
-                x => x.Key,
-                x => x.GroupBy(item => NormalizeMaterialCode(item.MaterialCode), StringComparer.OrdinalIgnoreCase)
-                    .Select(items => items.First())
-                    .ToList(),
-                StringComparer.OrdinalIgnoreCase);
-        var qcByCode = qcItems.Where(x => !x.IsChildSku)
-            .GroupBy(x => NormalizeMaterialCode(x.MaterialCode), StringComparer.OrdinalIgnoreCase)
-            .Where(x => x.Key.Length > 0)
-            .ToDictionary(x => x.Key, x => x.First(), StringComparer.OrdinalIgnoreCase);
+        _declaredByCode = SupplierPackingListMatcher.BuildAggregatedDeclaredMap(declaredItems);
+        _validTargetCodes = _declaredByCode.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _qcByCode = BuildQcByCodeMap(qcItems);
 
-        _rows = new ObservableCollection<PackingListReviewRow>(supplierRows
-            .GroupBy(x => NormalizeMaterialCode(x.MaterialCode), StringComparer.OrdinalIgnoreCase)
-            .Select(group =>
+        IReadOnlyList<MatchedSupplierPackingListGroup> matchedGroups =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+        _rows = new ObservableCollection<PackingListReviewRow>(
+            matchedGroups.Select(BuildReviewRow).ToList());
+
+        Content = BuildLayout(sourceFile, out _grid);
+    }
+
+    private static Dictionary<string, QcInspectionItem> BuildQcByCodeMap(IReadOnlyList<QcInspectionItem> qcItems)
+    {
+        var map = new Dictionary<string, QcInspectionItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (QcInspectionItem item in qcItems)
+        {
+            if (item.IsChildSku) continue;
+            string norm = SupplierPackingListMatcher.NormalizeMaterialCode(item.MaterialCode);
+            if (norm.Length > 0)
+                map.TryAdd(norm, item);
+        }
+        return map;
+    }
+
+    private PackingListReviewRow BuildReviewRow(MatchedSupplierPackingListGroup matched)
+    {
+        IReadOnlyList<MaterialCandidateOption> candidates = BuildCandidateOptions(matched.VendorCandidateCodes);
+        var row = new PackingListReviewRow
+        {
+            SupplierCode = matched.SupplierCode,
+            Color = matched.Color,
+            Description = matched.Description,
+            MatchType = matched.MatchType,
+            SourceLocation = matched.SourceLocation,
+            SourceRows = matched.SourceRows,
+            Units = matched.Units,
+            Cartons = matched.Cartons,
+            ConfidencePercent = matched.ConfidencePercent,
+            SuggestedMaterialCode = matched.SuggestedMaterialCode,
+            CandidateOptions = candidates,
+            TargetMaterialCode = matched.TargetMaterialCode,
+            AcceptUnits = matched.AutoAcceptUnits,
+            AcceptCartons = matched.AutoAcceptCartons
+        };
+        RefreshTargetMetrics(row, autoSelectIfValid: false);
+        row.TargetMaterialChanged = targetRow => RefreshTargetMetrics(targetRow, autoSelectIfValid: true);
+        return row;
+    }
+
+    private IReadOnlyList<MaterialCandidateOption> BuildCandidateOptions(IReadOnlyList<string> preferredCodes)
+    {
+        var options = new List<MaterialCandidateOption>
+        {
+            new("", "(Sin asignar / omitir)")
+        };
+        var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string code in preferredCodes)
+        {
+            string norm = SupplierPackingListMatcher.NormalizeMaterialCode(code);
+            if (added.Add(norm) && _declaredByCode.TryGetValue(norm, out DeclaredItem? item))
+                options.Add(FormatCandidateOption(item));
+        }
+
+        foreach (DeclaredItem item in _declaredByCode.Values.OrderBy(x => x.MaterialCode, StringComparer.OrdinalIgnoreCase))
+        {
+            string norm = SupplierPackingListMatcher.NormalizeMaterialCode(item.MaterialCode);
+            if (added.Add(norm))
+                options.Add(FormatCandidateOption(item));
+        }
+        return options;
+    }
+
+    private static MaterialCandidateOption FormatCandidateOption(DeclaredItem item) =>
+        new(item.MaterialCode, $"{item.MaterialCode} — {item.Description} ({item.DeclaredUnits:N0} u)");
+
+    private void RefreshTargetMetrics(PackingListReviewRow row, bool autoSelectIfValid)
+    {
+        string norm = SupplierPackingListMatcher.NormalizeMaterialCode(row.TargetMaterialCode);
+        if (norm.Length > 0 && _declaredByCode.TryGetValue(norm, out DeclaredItem? target))
+        {
+            _qcByCode.TryGetValue(norm, out QcInspectionItem? qc);
+            row.ClosureUnits = target.PackingListUnits ?? target.DeclaredUnits;
+            row.ClosureCartons = target.DeclaredCartons;
+            row.QcUnits = qc?.CalculationResult?.CalculatedUnits;
+            row.QcCartons = qc?.CalculationResult?.CalculatedCartons;
+            if (autoSelectIfValid && row.ConfidencePercent >= 85)
             {
-                string key = group.Key;
-                DeclaredItem? target = null;
-                string matchType = "";
-                IReadOnlyList<DeclaredItem> vendorCandidates = Array.Empty<DeclaredItem>();
-                bool matched = declaredByCode.TryGetValue(key, out target);
-                if (matched)
-                {
-                    matchType = "Código SAP";
-                }
-                else if (declaredByVendorCode.TryGetValue(key, out List<DeclaredItem>? mappedItems))
-                {
-                    vendorCandidates = mappedItems;
-                    if (mappedItems.Count == 1)
-                    {
-                        target = mappedItems[0];
-                        matched = true;
-                        matchType = "MAT. PROVEEDOR";
-                    }
-                    else
-                    {
-                        matchType = "MAT. PROVEEDOR ambiguo";
-                    }
-                }
-                string qcMatchKey = target is not null ? NormalizeMaterialCode(target.MaterialCode) : key;
-                qcByCode.TryGetValue(qcMatchKey, out QcInspectionItem? qc);
-                return new PackingListReviewRow
-                {
-                    SupplierCode = group.First().MaterialCode,
-                    Description = group.First().Description,
-                    MatchType = matchType,
-                    SourceLocation = string.Join(", ", group.Select(x => x.SourceLocation)),
-                    SourceRows = group.ToList(),
-                    Units = group.Any(x => x.Units.HasValue) ? group.Sum(x => x.Units ?? 0) : null,
-                    Cartons = group.Any(x => x.Cartons.HasValue) ? group.Sum(x => x.Cartons ?? 0) : null,
-                    ConfidencePercent = (int)Math.Round(group.Min(x => x.Confidence) * 100),
-                    TargetMaterialCode = matched ? target!.MaterialCode : "",
-                    SuggestedMaterialCode = matched ? "" : vendorCandidates.Count > 1
-                        ? string.Join(", ", vendorCandidates.Select(x => x.MaterialCode))
-                        : FindDescriptionCandidate(group.First().Description, declaredItems),
-                    ClosureUnits = target?.PackingListUnits ?? target?.DeclaredUnits,
-                    ClosureCartons = target?.DeclaredCartons,
-                    QcUnits = qc?.CalculationResult?.CalculatedUnits,
-                    QcCartons = qc?.CalculationResult?.CalculatedCartons,
-                    AcceptUnits = matched && group.Any(x => x.Units.HasValue) && group.Where(x => x.Units.HasValue).All(x => x.Confidence >= 0.85),
-                    AcceptCartons = matched && group.Any(x => x.Cartons.HasValue) && group.Where(x => x.Cartons.HasValue).All(x => x.Confidence >= 0.85)
-                };
-            }).ToList());
+                row.AcceptUnits = row.Units.HasValue;
+                row.AcceptCartons = row.Cartons.HasValue;
+            }
+        }
+        else
+        {
+            row.ClosureUnits = null;
+            row.ClosureCartons = null;
+            row.QcUnits = null;
+            row.QcCartons = null;
+            if (autoSelectIfValid)
+            {
+                row.AcceptUnits = false;
+                row.AcceptCartons = false;
+            }
+        }
+    }
 
+    private DockPanel BuildLayout(string sourceFile, out DataGrid grid)
+    {
         var root = new DockPanel { Margin = new Thickness(12) };
         var title = new TextBlock
         {
@@ -120,23 +159,40 @@ public sealed class SupplierPackingListReviewWindow : Window
         DockPanel.SetDock(title, Dock.Top);
         root.Children.Add(title);
 
-        var bulkSelection = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        AddBulkButton(bulkSelection, "Marcar todas las unidades", "Selecciona las unidades disponibles en todas las filas, incluso las que tengan confianza OCR baja. Revise esos valores antes de aplicar.", () => SetAll(row => row.AcceptUnits = row.Units.HasValue));
-        AddBulkButton(bulkSelection, "Marcar todos los bultos", "Selecciona los bultos disponibles en todas las filas, incluso las que tengan confianza OCR baja. Revise esos valores antes de aplicar.", () => SetAll(row => row.AcceptCartons = row.Cartons.HasValue));
-        AddBulkButton(bulkSelection, "Marcar todo", "Selecciona unidades y bultos disponibles en todas las filas, incluso valores OCR de baja confianza. Revise antes de aplicar.", () => SetAll(row =>
+        var bulkSelection = BuildToolbar();
+        DockPanel.SetDock(bulkSelection, Dock.Top);
+        root.Children.Add(bulkSelection);
+
+        grid = CreateReviewGrid();
+        var buttons = BuildBottomButtons();
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        root.Children.Add(buttons);
+        root.Children.Add(grid);
+        return root;
+    }
+
+    private WrapPanel BuildToolbar()
+    {
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        AddBulkButton(panel, "Marcar todas las unidades", "Selecciona las unidades disponibles en todas las filas, incluso las que tengan confianza OCR baja.", () => SetAll(row => row.AcceptUnits = row.Units.HasValue));
+        AddBulkButton(panel, "Marcar todos los bultos", "Selecciona los bultos disponibles en todas las filas, incluso las que tengan confianza OCR baja.", () => SetAll(row => row.AcceptCartons = row.Cartons.HasValue));
+        AddBulkButton(panel, "Marcar todo", "Selecciona unidades y bultos disponibles en todas las filas.", () => SetAll(row =>
         {
             row.AcceptUnits = row.Units.HasValue;
             row.AcceptCartons = row.Cartons.HasValue;
         }));
-        AddBulkButton(bulkSelection, "Desmarcar todo", "Quita la selección de unidades y bultos en todas las filas.", () => SetAll(row =>
+        AddBulkButton(panel, "Desmarcar todo", "Quita la selección de unidades y bultos en todas las filas.", () => SetAll(row =>
         {
             row.AcceptUnits = false;
             row.AcceptCartons = false;
         }));
-        DockPanel.SetDock(bulkSelection, Dock.Top);
-        root.Children.Add(bulkSelection);
+        AddBulkButton(panel, "Duplicar fila (dividir material)", "Crea una copia de la fila seleccionada para repartir sus unidades/bultos entre dos materiales SAP.", DuplicateSelectedRow);
+        return panel;
+    }
 
-        _grid = new DataGrid
+    private DataGrid CreateReviewGrid()
+    {
+        var grid = new DataGrid
         {
             ItemsSource = _rows,
             AutoGenerateColumns = false,
@@ -148,35 +204,79 @@ public sealed class SupplierPackingListReviewWindow : Window
             Margin = new Thickness(0, 0, 0, 10),
             ToolTip = "Revise los valores detectados, compare con el cierre y QC, y seleccione qué campos importar."
         };
-        AddTextColumn("Código proveedor", nameof(PackingListReviewRow.SupplierCode), 125, true, "Código o referencia del artículo detectado en el documento del proveedor.");
-        AddTextColumn("Descripción", nameof(PackingListReviewRow.Description), 190, true, "Descripción del producto detectada en el documento del proveedor.");
-        AddTextColumn("Tipo coincidencia", nameof(PackingListReviewRow.MatchType), 115, true, "Indica si el código coincidió con el material SAP o con MAT. PROVEEDOR de la plantilla.");
-        AddTextColumn("Ubicación fuente", nameof(PackingListReviewRow.SourceLocation), 155, true, "Página, hoja y fila de donde se extrajeron los valores.");
-        AddTextColumn("Unidades PL", nameof(PackingListReviewRow.Units), 85, false, "Unidades declaradas por el proveedor. Puede corregir este valor antes de importarlo.");
-        AddTextColumn("Bultos PL", nameof(PackingListReviewRow.Cartons), 75, false, "Bultos declarados por el proveedor. Puede corregir este valor antes de importarlo.");
-        AddTextColumn("Unidades Cierre", nameof(PackingListReviewRow.ClosureUnits), 95, true, "Unidades de Packing List que ya están en la plantilla de cierre.");
-        AddTextColumn("Bultos Cierre", nameof(PackingListReviewRow.ClosureCartons), 90, true, "Bultos de Packing List que ya están en la plantilla de cierre.");
-        AddTextColumn("Unidades QC", nameof(PackingListReviewRow.QcUnits), 85, true, "Unidades físicas calculadas desde Control de Calidad. Si no se cargó QC, queda vacío.");
-        AddTextColumn("Bultos QC", nameof(PackingListReviewRow.QcCartons), 75, true, "Bultos físicos calculados desde Control de Calidad. Si no se cargó QC, queda vacío.");
-        AddTextColumn("OCR %", nameof(PackingListReviewRow.ConfidencePercent), 65, true, "Confianza promedio del reconocimiento OCR. Los valores menores a 85% quedan desmarcados.");
-        AddTextColumn("PL − QC unidades", nameof(PackingListReviewRow.UnitsDifferenceFromQc), 105, true, "Diferencia entre unidades del proveedor y unidades físicas de QC.");
-        AddTextColumn("PL − QC bultos", nameof(PackingListReviewRow.CartonsDifferenceFromQc), 95, true, "Diferencia entre bultos del proveedor y bultos físicos de QC.");
-        AddTextColumn("Sugerencia", nameof(PackingListReviewRow.SuggestedMaterialCode), 110, true, "Coincidencia sugerida por descripción. Verifique el código antes de usarlo.");
-        AddTextColumn("Material de cierre (escriba para resolver)", nameof(PackingListReviewRow.TargetMaterialCode), 210, false, "Código de material existente en la plantilla al que se aplicarán los valores seleccionados.");
-        AddCheckColumn("Usar unidades", nameof(PackingListReviewRow.AcceptUnits), 85, "Marque para reemplazar las unidades de Packing List de este material con el valor del proveedor.");
-        AddCheckColumn("Usar bultos", nameof(PackingListReviewRow.AcceptCartons), 80, "Marque para reemplazar los bultos de Packing List de este material con el valor del proveedor.");
+        AddTextColumn(grid, "Código proveedor", nameof(PackingListReviewRow.SupplierCode), 115, true, "Código o referencia del artículo detectado en el documento del proveedor.");
+        AddTextColumn(grid, "Color", nameof(PackingListReviewRow.Color), 105, true, "Color o variante detectada en el Packing List.");
+        AddTextColumn(grid, "Descripción", nameof(PackingListReviewRow.Description), 160, true, "Descripción del producto detectada en el documento del proveedor.");
+        AddTextColumn(grid, "Tipo coincidencia", nameof(PackingListReviewRow.MatchType), 140, true, "Indica si coincidió por Código SAP, MAT. PROVEEDOR, Color o Cantidad.");
+        AddTextColumn(grid, "Ubicación fuente", nameof(PackingListReviewRow.SourceLocation), 145, true, "Página, hoja y fila de donde se extrajeron los valores.");
+        AddTextColumn(grid, "Unidades PL", nameof(PackingListReviewRow.Units), 80, false, "Unidades declaradas por el proveedor. Puede corregir este valor antes de importarlo.");
+        AddTextColumn(grid, "Bultos PL", nameof(PackingListReviewRow.Cartons), 70, false, "Bultos declarados por el proveedor. Puede corregir este valor antes de importarlo.");
+        AddTextColumn(grid, "Unidades Cierre", nameof(PackingListReviewRow.ClosureUnits), 95, true, "Unidades de Packing List o Pedido 41 en la plantilla de cierre.");
+        AddTextColumn(grid, "Bultos Cierre", nameof(PackingListReviewRow.ClosureCartons), 85, true, "Bultos de Packing List que ya están en la plantilla de cierre.");
+        AddTextColumn(grid, "Unidades QC", nameof(PackingListReviewRow.QcUnits), 80, true, "Unidades físicas calculadas desde Control de Calidad.");
+        AddTextColumn(grid, "Bultos QC", nameof(PackingListReviewRow.QcCartons), 70, true, "Bultos físicos calculados desde Control de Calidad.");
+        AddTextColumn(grid, "OCR %", nameof(PackingListReviewRow.ConfidencePercent), 55, true, "Confianza promedio OCR. Valores menores a 85% quedan desmarcados.");
+        AddTextColumn(grid, "PL − QC u", nameof(PackingListReviewRow.UnitsDifferenceFromQc), 75, true, "Diferencia entre unidades del proveedor y unidades físicas de QC.");
+        AddTextColumn(grid, "PL − QC b", nameof(PackingListReviewRow.CartonsDifferenceFromQc), 75, true, "Diferencia entre bultos del proveedor y bultos físicos de QC.");
+        AddTextColumn(grid, "Sugerencia", nameof(PackingListReviewRow.SuggestedMaterialCode), 120, true, "Candidatos sugeridos por MAT. PROVEEDOR o descripción.");
+        AddTargetMaterialComboColumn(grid);
+        AddCheckColumn(grid, "Usar u.", nameof(PackingListReviewRow.AcceptUnits), 65, "Marque para importar las unidades de Packing List.");
+        AddCheckColumn(grid, "Usar b.", nameof(PackingListReviewRow.AcceptCartons), 65, "Marque para importar los bultos de Packing List.");
+        return grid;
+    }
+
+    private StackPanel BuildBottomButtons()
+    {
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var apply = new Button { Content = "Aplicar valores seleccionados", MinWidth = 190, Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 0), IsDefault = true,
-            ToolTip = "Confirma los campos seleccionados y los usa en esta conciliación y en la próxima exportación." };
+        var apply = new Button
+        {
+            Content = "Aplicar valores seleccionados",
+            MinWidth = 190,
+            Padding = new Thickness(12, 7, 12, 7),
+            Margin = new Thickness(0, 0, 8, 0),
+            IsDefault = true,
+            ToolTip = "Confirma los campos seleccionados y los usa en esta conciliación y en la próxima exportación."
+        };
         apply.Click += (_, _) => ApplyAndClose();
-        var cancel = new Button { Content = "Cancelar", MinWidth = 90, Padding = new Thickness(12, 7, 12, 7), IsCancel = true,
-            ToolTip = "Cierra la revisión y descarta los valores del proveedor para esta conciliación." };
+        var cancel = new Button
+        {
+            Content = "Cancelar",
+            MinWidth = 90,
+            Padding = new Thickness(12, 7, 12, 7),
+            IsCancel = true,
+            ToolTip = "Cierra la revisión y descarta los valores del proveedor para esta conciliación."
+        };
         buttons.Children.Add(apply);
         buttons.Children.Add(cancel);
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        root.Children.Add(buttons);
-        root.Children.Add(_grid);
-        Content = root;
+        return buttons;
+    }
+
+    private void DuplicateSelectedRow()
+    {
+        if (_grid.SelectedItem is not PackingListReviewRow selected)
+            return;
+
+        int index = _rows.IndexOf(selected);
+        var copy = new PackingListReviewRow
+        {
+            SupplierCode = selected.SupplierCode,
+            Color = selected.Color,
+            Description = selected.Description,
+            MatchType = selected.MatchType.Length > 0 ? $"{selected.MatchType} (dividida)" : "Dividida",
+            SourceLocation = selected.SourceLocation,
+            SourceRows = selected.SourceRows,
+            Units = selected.Units,
+            Cartons = selected.Cartons,
+            ConfidencePercent = selected.ConfidencePercent,
+            SuggestedMaterialCode = selected.SuggestedMaterialCode,
+            CandidateOptions = selected.CandidateOptions,
+            TargetMaterialCode = "",
+            AcceptUnits = false,
+            AcceptCartons = false
+        };
+        copy.TargetMaterialChanged = targetRow => RefreshTargetMetrics(targetRow, autoSelectIfValid: true);
+        _rows.Insert(index >= 0 ? index + 1 : _rows.Count, copy);
+        _grid.SelectedItem = copy;
     }
 
     private void AddBulkButton(Panel panel, string label, string tooltip, Action action)
@@ -200,14 +300,14 @@ public sealed class SupplierPackingListReviewWindow : Window
             update(row);
     }
 
-    private void AddTextColumn(string header, string property, double width, bool readOnly, string tooltip)
+    private static void AddTextColumn(DataGrid grid, string header, string property, double width, bool readOnly, string tooltip)
     {
         var headerStyle = new Style(typeof(DataGridColumnHeader));
         headerStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, tooltip));
         var cellStyle = new Style(typeof(DataGridCell));
         cellStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,
             new Binding(property) { StringFormat = $"{header}: {{0}}" }));
-        _grid.Columns.Add(new DataGridTextColumn
+        grid.Columns.Add(new DataGridTextColumn
         {
             Header = header,
             Binding = new Binding(property) { UpdateSourceTrigger = UpdateSourceTrigger.LostFocus },
@@ -218,13 +318,51 @@ public sealed class SupplierPackingListReviewWindow : Window
         });
     }
 
-    private void AddCheckColumn(string header, string property, double width, string tooltip)
+    private static void AddTargetMaterialComboColumn(DataGrid grid)
+    {
+        var headerStyle = new Style(typeof(DataGridColumnHeader));
+        headerStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,
+            "Seleccione de la lista o escriba el código SAP de la plantilla al que se aplicarán los valores."));
+
+        var viewTemplate = new DataTemplate();
+        var textFactory = new FrameworkElementFactory(typeof(TextBlock));
+        textFactory.SetBinding(TextBlock.TextProperty, new Binding(nameof(PackingListReviewRow.TargetMaterialCode)));
+        textFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        textFactory.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 4, 0));
+        viewTemplate.VisualTree = textFactory;
+
+        var editTemplate = new DataTemplate();
+        var comboFactory = new FrameworkElementFactory(typeof(ComboBox));
+        comboFactory.SetValue(ComboBox.IsEditableProperty, false);
+        comboFactory.SetValue(ComboBox.IsTextSearchEnabledProperty, true);
+        comboFactory.SetValue(TextSearch.TextPathProperty, nameof(MaterialCandidateOption.MaterialCode));
+        comboFactory.SetValue(ComboBox.SelectedValuePathProperty, nameof(MaterialCandidateOption.MaterialCode));
+        comboFactory.SetValue(ComboBox.DisplayMemberPathProperty, nameof(MaterialCandidateOption.DisplayLabel));
+        comboFactory.SetBinding(ItemsControl.ItemsSourceProperty, new Binding(nameof(PackingListReviewRow.CandidateOptions)));
+        comboFactory.SetBinding(Selector.SelectedValueProperty, new Binding(nameof(PackingListReviewRow.TargetMaterialCode))
+        {
+            Mode = BindingMode.TwoWay,
+            UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+        });
+        editTemplate.VisualTree = comboFactory;
+
+        grid.Columns.Add(new DataGridTemplateColumn
+        {
+            Header = "Material de cierre (lista o código)",
+            Width = new DataGridLength(245),
+            HeaderStyle = headerStyle,
+            CellTemplate = viewTemplate,
+            CellEditingTemplate = editTemplate
+        });
+    }
+
+    private static void AddCheckColumn(DataGrid grid, string header, string property, double width, string tooltip)
     {
         var headerStyle = new Style(typeof(DataGridColumnHeader));
         headerStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, tooltip));
         var cellStyle = new Style(typeof(DataGridCell));
         cellStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, tooltip));
-        _grid.Columns.Add(new DataGridCheckBoxColumn
+        grid.Columns.Add(new DataGridCheckBoxColumn
         {
             Header = header,
             Binding = new Binding(property) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
@@ -241,7 +379,7 @@ public sealed class SupplierPackingListReviewWindow : Window
 
         bool hasInvalidAcceptedTarget = _rows.Any(row =>
             (row.AcceptUnits || row.AcceptCartons) &&
-            !_validTargetCodes.Contains(NormalizeMaterialCode(row.TargetMaterialCode)));
+            !_validTargetCodes.Contains(SupplierPackingListMatcher.NormalizeMaterialCode(row.TargetMaterialCode)));
         if (hasInvalidAcceptedTarget)
         {
             MessageBox.Show(this,
@@ -254,9 +392,9 @@ public sealed class SupplierPackingListReviewWindow : Window
 
         var chosen = _rows
             .Where(row => !string.IsNullOrWhiteSpace(row.TargetMaterialCode) &&
-                          _validTargetCodes.Contains(NormalizeMaterialCode(row.TargetMaterialCode)) &&
+                          _validTargetCodes.Contains(SupplierPackingListMatcher.NormalizeMaterialCode(row.TargetMaterialCode)) &&
                           ((row.AcceptUnits && row.Units.HasValue) || (row.AcceptCartons && row.Cartons.HasValue)))
-            .GroupBy(row => NormalizeMaterialCode(row.TargetMaterialCode), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(row => SupplierPackingListMatcher.NormalizeMaterialCode(row.TargetMaterialCode), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Key.Length > 0);
 
         var overrides = new Dictionary<string, SupplierPackingListOverride>(StringComparer.OrdinalIgnoreCase);
@@ -282,52 +420,14 @@ public sealed class SupplierPackingListReviewWindow : Window
         AcceptedOverrides = overrides;
         DialogResult = true;
     }
-
-    private static string FindDescriptionCandidate(string description, IReadOnlyList<DeclaredItem> declaredItems)
-    {
-        string source = NormalizeWords(description);
-        if (source.Length == 0) return "";
-        var sourceWords = source.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-        string bestCode = "";
-        double bestScore = 0;
-        foreach (DeclaredItem item in declaredItems)
-        {
-            string target = NormalizeWords(item.Description ?? "");
-            var targetWords = target.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-            if (targetWords.Count == 0) continue;
-            double score = sourceWords.Intersect(targetWords).Count() / (double)sourceWords.Union(targetWords).Count();
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestCode = item.MaterialCode;
-            }
-        }
-        return bestScore >= 0.35 ? bestCode : "";
-    }
-
-    private static string NormalizeWords(string value)
-    {
-        string decomposed = value.Normalize(System.Text.NormalizationForm.FormD);
-        var chars = decomposed.Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) !=
-                                         System.Globalization.UnicodeCategory.NonSpacingMark)
-            .Select(c => char.IsLetterOrDigit(c) ? char.ToUpperInvariant(c) : ' ');
-        return System.Text.RegularExpressions.Regex.Replace(new string(chars.ToArray()), @"\s+", " ").Trim();
-    }
-
-    private static string NormalizeMaterialCode(string value)
-    {
-        string cleaned = value.Trim();
-        if (cleaned.EndsWith(".0", StringComparison.Ordinal) &&
-            double.TryParse(cleaned, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double numeric) &&
-            Math.Abs(numeric - Math.Round(numeric)) < 0.000001)
-            return Math.Round(numeric).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
-        return cleaned;
-    }
 }
 
 public sealed partial class PackingListReviewRow : ObservableObject
 {
+    public Action<PackingListReviewRow>? TargetMaterialChanged { get; set; }
+
     [ObservableProperty] private string _supplierCode = "";
+    [ObservableProperty] private string _color = "";
     [ObservableProperty] private string _description = "";
     [ObservableProperty] private string _matchType = "";
     [ObservableProperty] private string _sourceLocation = "";
@@ -345,9 +445,11 @@ public sealed partial class PackingListReviewRow : ObservableObject
     [ObservableProperty] private bool _acceptUnits;
     [ObservableProperty] private bool _acceptCartons;
     [ObservableProperty] private IReadOnlyList<SupplierPackingListRow> _sourceRows = Array.Empty<SupplierPackingListRow>();
+    [ObservableProperty] private IReadOnlyList<MaterialCandidateOption> _candidateOptions = Array.Empty<MaterialCandidateOption>();
 
     partial void OnUnitsChanged(int? value) => OnPropertyChanged(nameof(UnitsDifferenceFromQc));
     partial void OnCartonsChanged(int? value) => OnPropertyChanged(nameof(CartonsDifferenceFromQc));
     partial void OnQcUnitsChanged(int? value) => OnPropertyChanged(nameof(UnitsDifferenceFromQc));
     partial void OnQcCartonsChanged(int? value) => OnPropertyChanged(nameof(CartonsDifferenceFromQc));
+    partial void OnTargetMaterialCodeChanged(string value) => TargetMaterialChanged?.Invoke(this);
 }

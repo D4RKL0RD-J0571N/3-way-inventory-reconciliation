@@ -16,7 +16,8 @@ public sealed record SupplierPackingListRow(
     int? Cartons,
     string SourceLocation,
     string RawText,
-    double Confidence = 1.0);
+    double Confidence = 1.0,
+    string Color = "");
 
 /// <summary>Field-specific declared values explicitly accepted from the supplier document.</summary>
 public sealed record SupplierPackingListOverride(
@@ -29,10 +30,15 @@ public sealed record SupplierPackingListOverride(
 /// <summary>Reads tabular supplier packing lists from Excel and text-based PDFs.</summary>
 public static class SupplierPackingListReader
 {
-    private static readonly string[] MaterialHeaders = ["MATERIAL", "MATERIAL CODE", "SKU", "ITEM", "ITEM NO", "STYLE", "ARTICULO", "ARTICULO NO", "CODIGO", "REF"];
-    private static readonly string[] DescriptionHeaders = ["DESCRIPTION", "PRODUCT DESCRIPTION", "DESCRIPCION", "PRODUCT", "PRODUCT NAME"];
-    private static readonly string[] UnitHeaders = ["QUANTITY", "QTY", "UNITS", "PCS", "PIECES", "CANTIDAD", "UNIDADES", "TOTAL QTY"];
-    private static readonly string[] CartonHeaders = ["CARTONS", "CTNS", "CARTON", "CARTON NOS", "NO OF CARTONS", "PACKAGES", "CASES", "BULTOS", "CAJAS"];
+    private static readonly string[] MaterialHeaders = ["MATERIAL", "MATERIAL CODE", "SKU", "ITEM", "ITEM NO", "STYLE", "STYLE NO", "ARTICULO", "ARTICULO NO", "CODIGO", "REF"];
+    private static readonly string[] DescriptionHeaders = ["DESCRIPTION", "DESCRIPTION OF GOODS", "PRODUCT DESCRIPTION", "DESCRIPCION", "PRODUCT", "PRODUCT NAME"];
+    private static readonly string[] ColorHeaders = ["COLOR", "COLOUR", "TONO", "SHADE"];
+    private static readonly string[] UnitHeaders = ["TOTAL QTY", "TOTAL UNITS", "TOTAL PCS", "CANTIDAD UNIDADES", "CANTIDAD TOTAL", "UNIDADES TOTALES", "QUANTITY", "QTY", "UNITS", "PCS", "PIECES", "CANTIDAD", "UNIDADES"];
+    private static readonly string[] CartonHeaders = ["TOTAL CTNS", "TOTAL CARTONS", "TOTAL BULTOS", "NO OF CARTONS", "CARTONS", "CTNS", "CARTON", "CARTON NOS", "PACKAGES", "CASES", "BULTOS", "CAJAS"];
+
+    private static readonly string[] UnitExcludeTokens = ["QTY CTN", "QTY PER CTN", "PCS CTN", "UNITS CTN", "PER CTN", "PER CARTON", "POR BULTO", "X BULTO", "DOZ", "DOCENA", "SIZE RATIO", "RATIO", "NET WT", "GROSS WT", "WEIGHT", "PESO", "CBM", "DIMENSION"];
+    private static readonly string[] CartonExcludeTokens = ["CTN NO", "CARTON NO", "CARTON NUM", "QTY CTN", "PCS CTN", "UNITS CTN", "PER CTN", "PER CARTON", "POR BULTO", "X BULTO", "NET WT", "GROSS WT", "WEIGHT", "PESO", "CBM", "DIMENSION"];
+    private static readonly string[] MaterialExcludeTokens = ["COLOR", "COLOUR", "DESCRIPTION", "DESCRIPCION", "RATIO", "CTN", "CARTON", "QTY", "UNIT", "WT", "WEIGHT", "DIMENSION"];
 
     /// <summary>Reads supported supplier document formats and returns normalized rows.</summary>
     public static IReadOnlyList<SupplierPackingListRow> Read(string filePath)
@@ -44,9 +50,10 @@ public static class SupplierPackingListReader
             return Path.GetExtension(filePath).ToLowerInvariant() switch
             {
                 ".xlsx" or ".xlsm" or ".xls" => ReadExcel(filePath),
+                ".csv" => ReadCsv(filePath),
                 ".pdf" => ReadPdf(filePath),
                 ".png" or ".jpg" or ".jpeg" or ".tif" or ".tiff" => ReadImage(filePath),
-                _ => throw new NotSupportedException("Formato no compatible. Use Excel (.xls, .xlsx, .xlsm), PDF, PNG, JPG o TIFF.")
+                _ => throw new NotSupportedException("Formato no compatible. Use Excel (.xls, .xlsx, .xlsm), CSV, PDF, PNG, JPG o TIFF.")
             };
         }
         catch (Exception ex) when (IsProtectedDocumentError(ex))
@@ -54,6 +61,8 @@ public static class SupplierPackingListReader
             throw new InvalidDataException("El archivo está cifrado o protegido con contraseña. Proporcione una copia sin protección para importar el Packing List.", ex);
         }
     }
+
+    private sealed record HeaderColumns(int Row, int Material, int Description, int Color, int Units, int Cartons, int HeaderScore);
 
     private static IReadOnlyList<SupplierPackingListRow> ReadExcel(string path)
     {
@@ -73,48 +82,190 @@ public static class SupplierPackingListReader
                 sheetRows.Add((rowNumber, values));
             }
 
-            (int Row, int Material, int Description, int Units, int Cartons)? header = FindHeader(sheetRows);
-            if (header is null) continue;
             string sheetName = reader.Name ?? "";
+            IReadOnlyList<SupplierPackingListRow> parsedSheetRows = ExtractTabularRows(sheetRows, sheetName, out HeaderColumns? header);
+            if (header is null || parsedSheetRows.Count == 0) continue;
+
             int score = (sheetName.Contains("PACKING", StringComparison.OrdinalIgnoreCase) ? 10 : 0)
-                        + (header.Value.Cartons >= 0 ? 10 : 0)
-                        + (header.Value.Units >= 0 ? 3 : 0);
-            var parsedSheetRows = new List<SupplierPackingListRow>();
-            foreach ((int number, string[] values) in sheetRows.Where(x => x.Number > header.Value.Row))
-            {
-                string material = At(values, header.Value.Material).Trim();
-                if (!LooksLikeMaterial(material)) continue;
-                string description = At(values, header.Value.Description).Trim();
-                int? units = ParseQuantity(At(values, header.Value.Units));
-                int? cartons = ParseQuantity(At(values, header.Value.Cartons));
-                if (units is null && cartons is null) continue;
-                parsedSheetRows.Add(new SupplierPackingListRow(material, description, units, cartons,
-                    $"{sheetName}!fila {number}", string.Join(" | ", values.Where(v => v.Length > 0))));
-            }
-            if (parsedSheetRows.Count > 0) sheetCandidates.Add((score, parsedSheetRows));
+                        + (header.Cartons >= 0 ? 10 : 0)
+                        + (header.Units >= 0 ? 3 : 0)
+                        + header.HeaderScore;
+            sheetCandidates.Add((score, parsedSheetRows));
         } while (reader.NextResult());
 
         if (sheetCandidates.Count == 0) throw new InvalidDataException("No se encontró una tabla de packing list. Revise los encabezados de material, unidades y bultos.");
         return sheetCandidates.OrderByDescending(x => x.Score).First().Rows;
     }
 
-    private static (int Row, int Material, int Description, int Units, int Cartons)? FindHeader(
-        IReadOnlyList<(int Number, string[] Values)> rows)
+    private static IReadOnlyList<SupplierPackingListRow> ReadCsv(string path)
     {
-        foreach (var row in rows.Take(30))
+        var sheetRows = new List<(int Number, string[] Values)>();
+        int rowNumber = 0;
+        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        foreach (string[] values in ParseCsvLines(reader))
         {
-            int material = -1, description = -1, units = -1, cartons = -1;
-            for (int c = 0; c < row.Values.Length; c++)
-            {
-                string value = NormalizeHeader(row.Values[c]);
-                if (material < 0 && MaterialHeaders.Any(h => value == NormalizeHeader(h) || value.Contains(NormalizeHeader(h)))) material = c;
-                if (description < 0 && DescriptionHeaders.Any(h => value == NormalizeHeader(h) || value.Contains(NormalizeHeader(h)))) description = c;
-                if (units < 0 && UnitHeaders.Any(h => value == NormalizeHeader(h) || value.Contains(NormalizeHeader(h)))) units = c;
-                if (cartons < 0 && CartonHeaders.Any(h => value == NormalizeHeader(h) || value.Contains(NormalizeHeader(h)))) cartons = c;
-            }
-            if (material >= 0 && (units >= 0 || cartons >= 0)) return (row.Number, material, description, units, cartons);
+            rowNumber++;
+            sheetRows.Add((rowNumber, values));
         }
-        return null;
+
+        string fileName = Path.GetFileName(path);
+        IReadOnlyList<SupplierPackingListRow> parsed = ExtractTabularRows(sheetRows, fileName, out _);
+        if (parsed.Count == 0)
+            throw new InvalidDataException("No se encontró una tabla de packing list en el CSV. Revise los encabezados de material, unidades y bultos.");
+        return parsed;
+    }
+
+    private static IReadOnlyList<SupplierPackingListRow> ExtractTabularRows(
+        IReadOnlyList<(int Number, string[] Values)> sheetRows,
+        string sourceLabel,
+        out HeaderColumns? header)
+    {
+        HeaderColumns? foundHeader = FindHeader(sheetRows);
+        header = foundHeader;
+        if (foundHeader is null)
+            return Array.Empty<SupplierPackingListRow>();
+
+        var parsedSheetRows = new List<SupplierPackingListRow>();
+        foreach ((int number, string[] values) in sheetRows.Where(x => x.Number > foundHeader.Row))
+        {
+            string material = At(values, foundHeader.Material).Trim();
+            if (!LooksLikeMaterial(material)) continue;
+            string description = At(values, foundHeader.Description).Trim();
+            string color = At(values, foundHeader.Color).Trim();
+            int? units = ParseQuantity(At(values, foundHeader.Units));
+            int? cartons = ParseQuantity(At(values, foundHeader.Cartons));
+            if (units is null && cartons is null) continue;
+            parsedSheetRows.Add(new SupplierPackingListRow(
+                material,
+                description,
+                units,
+                cartons,
+                $"{sourceLabel}!fila {number}",
+                string.Join(" | ", values.Where(v => v.Length > 0)),
+                1.0,
+                color));
+        }
+        return parsedSheetRows;
+    }
+
+    private static HeaderColumns? FindHeader(IReadOnlyList<(int Number, string[] Values)> rows)
+    {
+        HeaderColumns? best = null;
+        foreach (var row in rows.Take(60))
+        {
+            int material = PickBestColumn(row.Values, MaterialHeaders, MaterialExcludeTokens, exactBonus: 40);
+            int description = PickBestColumn(row.Values, DescriptionHeaders, [], exactBonus: 30);
+            int color = PickBestColumn(row.Values, ColorHeaders, [], exactBonus: 30);
+            int units = PickBestColumn(row.Values, UnitHeaders, UnitExcludeTokens, exactBonus: 40, preferTotalPrefix: true);
+            int cartons = PickBestColumn(row.Values, CartonHeaders, CartonExcludeTokens, exactBonus: 40, preferTotalPrefix: true);
+
+            if (material < 0 || (units < 0 && cartons < 0))
+                continue;
+
+            int score = (units >= 0 ? 10 : 0) + (cartons >= 0 ? 10 : 0) + (description >= 0 ? 4 : 0) + (color >= 0 ? 4 : 0);
+            if (best is null || score > best.HeaderScore)
+                best = new HeaderColumns(row.Number, material, description, color, units, cartons, score);
+        }
+        return best;
+    }
+
+    private static int PickBestColumn(
+        string[] rowValues,
+        string[] headers,
+        string[] excludeTokens,
+        int exactBonus,
+        bool preferTotalPrefix = false)
+    {
+        int bestCol = -1;
+        int bestScore = 0;
+        for (int c = 0; c < rowValues.Length; c++)
+        {
+            string value = NormalizeHeader(rowValues[c]);
+            if (value.Length == 0) continue;
+            if (excludeTokens.Any(tok => value.Contains(tok, StringComparison.Ordinal))) continue;
+
+            int score = ScoreHeaderMatch(value, headers, exactBonus, preferTotalPrefix);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestCol = c;
+            }
+        }
+        return bestCol;
+    }
+
+    private static int ScoreHeaderMatch(string normalizedValue, string[] headers, int exactBonus, bool preferTotalPrefix)
+    {
+        int best = 0;
+        for (int i = 0; i < headers.Length; i++)
+        {
+            string h = NormalizeHeader(headers[i]);
+            if (normalizedValue == h)
+            {
+                int score = 100 + exactBonus - i;
+                if (score > best) best = score;
+            }
+            else if (normalizedValue.Contains(h, StringComparison.Ordinal))
+            {
+                int score = 50 + (preferTotalPrefix && h.StartsWith("TOTAL", StringComparison.Ordinal) ? 40 : 0) - i;
+                if (score > best) best = score;
+            }
+        }
+        return best;
+    }
+
+    private static IEnumerable<string[]> ParseCsvLines(StreamReader reader)
+    {
+        var fields = new List<string>();
+        var current = new StringBuilder();
+        bool inQuotes = false;
+        while (reader.Peek() >= 0)
+        {
+            char ch = (char)reader.Read();
+            if (inQuotes)
+            {
+                if (ch == '"' && reader.Peek() == '"')
+                {
+                    reader.Read();
+                    current.Append('"');
+                }
+                else if (ch == '"')
+                {
+                    inQuotes = false;
+                }
+                else
+                {
+                    current.Append(ch);
+                }
+            }
+            else if (ch == '"')
+            {
+                inQuotes = true;
+            }
+            else if (ch == ',')
+            {
+                fields.Add(current.ToString());
+                current.Clear();
+            }
+            else if (ch == '\r' || ch == '\n')
+            {
+                if (ch == '\r' && reader.Peek() == '\n') reader.Read();
+                fields.Add(current.ToString());
+                yield return fields.ToArray();
+                fields.Clear();
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+
+        if (current.Length > 0 || fields.Count > 0)
+        {
+            fields.Add(current.ToString());
+            yield return fields.ToArray();
+        }
     }
 
     private static IReadOnlyList<SupplierPackingListRow> ReadPdf(string path)
@@ -278,7 +429,17 @@ public static class SupplierPackingListReader
             : null;
     }
 
-    private static bool LooksLikeMaterial(string value) => value.Length >= 4 && value.Any(char.IsLetterOrDigit) && value.Any(char.IsDigit);
+    private static bool LooksLikeMaterial(string value)
+    {
+        if (value.Length < 4 || !value.Any(char.IsLetterOrDigit) || !value.Any(char.IsDigit))
+            return false;
+
+        string upper = value.Trim().ToUpperInvariant();
+        return !upper.StartsWith("TOTAL", StringComparison.Ordinal) &&
+               !upper.StartsWith("SUBTOTAL", StringComparison.Ordinal) &&
+               !upper.StartsWith("SALES CONF", StringComparison.Ordinal) &&
+               !upper.StartsWith("PAGE", StringComparison.Ordinal);
+    }
 
     private static string NormalizeHeader(string value)
     {
