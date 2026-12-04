@@ -224,7 +224,7 @@ public static class ReceivingPipeline
             if (norm.Length > 0)
                 qcMap.TryAdd(norm, qcEntry);
         }
-        var enrichedItems = new List<DiscrepancyItem>(summary.Items.Count);
+        var orderedEnriched = new List<(bool InClosure, int ClosureRow, int QcRow, DiscrepancyItem Item)>(summary.Items.Count);
 
         foreach (var item in summary.Items)
         {
@@ -266,7 +266,7 @@ public static class ReceivingPipeline
                     qcReport.ChildDescriptions);
             }
 
-            enrichedItems.Add(item with
+            DiscrepancyItem enrichedItem = item with
             {
                 SourceRow = sourceRow,
                 UnitCost = unitCost,
@@ -274,8 +274,19 @@ public static class ReceivingPipeline
                 ContainerPart = qcReport.DetectedParts.Count > 0 ? qcReport.DetectedParts[0] : null,
                 CanonicalPackaging = canonicalPack,
                 Children = children
-            });
+            };
+            orderedEnriched.Add((decl is not null, decl?.SourceRow ?? int.MaxValue, qc?.RowIndex ?? int.MaxValue, enrichedItem));
         }
+
+        // Preserve CIERRE RECEP worksheet row order so UI grids and preview tables match Tira 1/2 and Excel rows
+        // (avoids ASCII sorting putting 10-digit child SKUs like 1453139001 before 7-digit SKUs like 1453179).
+        List<DiscrepancyItem> enrichedItems = orderedEnriched
+            .OrderBy(e => e.InClosure ? 0 : 1)
+            .ThenBy(e => e.ClosureRow)
+            .ThenBy(e => e.QcRow)
+            .ThenBy(e => e.Item.MaterialCode, StringComparer.Ordinal)
+            .Select(e => e.Item)
+            .ToList();
 
         summary = summary with { Items = enrichedItems };
         string containerId = ResolveContainerId(templateData, qcReport);

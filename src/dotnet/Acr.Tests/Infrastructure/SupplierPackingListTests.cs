@@ -262,6 +262,68 @@ public sealed class SupplierPackingListTests : IDisposable
         Assert.Equal("1423614", matched.Single(m => m.SupplierCode == "C03-03-72" && m.Color == "DRAGONFLY").TargetMaterialCode);
     }
 
+    [Fact]
+    public void Execute_PreservesCierreRecepRowOrderInComparisonAndStripsWhenTenDigitSkuAtBottom()
+    {
+        string qcPath = Path.Combine(_tempRoot, "order_qc.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(qcPath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            wbPart.Workbook.AppendChild(new Sheets()).AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CONTROL DATA" });
+            sd.AppendChild(MakeRow(5, ["Pallet", "MAT. PROV", "MATERIAL", "UOM", "BULTOS", "U/B", "TOTAL BULTOS", "TOTAL UNIDADES"]));
+            sd.AppendChild(MakeRow(6, ["1", "26C03-02-32", "1453179", "PRK", "9", "48", "9", "432"]));
+            sd.AppendChild(MakeRow(7, ["2", "24C03-02-279", "1462680", "PRK", "9", "48", "9", "432"]));
+            sd.AppendChild(MakeRow(8, ["3", "26C03-02-32", "1453139001", "UN", "0", "1", "0", "6"]));
+            wbPart.Workbook.Save();
+        }
+
+        string clPath = Path.Combine(_tempRoot, "order_cierre.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(clPath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            wbPart.Workbook.AppendChild(new Sheets()).AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CIERRE RECEP" });
+            sd.AppendChild(MakeRow(1, ["CONTENEDOR", "IMP-290"]));
+            var h = new Row { RowIndex = 12 };
+            h.AppendChild(new Cell { CellReference = "D12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("MAT. PROVEEDOR")) });
+            h.AppendChild(new Cell { CellReference = "E12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("MATERIAL")) });
+            h.AppendChild(new Cell { CellReference = "G12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("CANTIDAD PEDIDO 41")) });
+            sd.AppendChild(h);
+
+            (uint Row, string Vendor, string Sap, string Qty)[] rows =
+            [
+                (13, "26C03-02-32", "1453179", "408"),
+                (14, "24C03-02-279", "1462680", "432"),
+                (15, "26C03-02-32", "1453139001", "6")
+            ];
+            foreach ((uint rIdx, string vendor, string sap, string qty) in rows)
+            {
+                var r = new Row { RowIndex = rIdx };
+                r.AppendChild(new Cell { CellReference = $"D{rIdx}", DataType = CellValues.InlineString, InlineString = new InlineString(new Text(vendor)) });
+                r.AppendChild(new Cell { CellReference = $"E{rIdx}", DataType = CellValues.InlineString, InlineString = new InlineString(new Text(sap)) });
+                r.AppendChild(new Cell { CellReference = $"G{rIdx}", DataType = CellValues.Number, CellValue = new CellValue(qty) });
+                sd.AppendChild(r);
+            }
+            wbPart.Workbook.Save();
+        }
+
+        ReceivingPipelineResult result = ReceivingPipeline.Execute(new ReceivingPipelineOptions
+        {
+            QcFilePath = qcPath,
+            ClosureTemplatePath = clPath
+        });
+
+        Assert.Equal(["1453179", "1462680", "1453139001"], result.Comparison.Items.Select(i => i.MaterialCode).ToArray());
+        Assert.Equal(["1453179", "1462680", "1453139001"], result.BultosItems.Select(i => i.MaterialCode).ToArray());
+    }
+
     private static Row MakeRow(uint rowIndex, string[] values)
     {
         var row = new Row { RowIndex = rowIndex };

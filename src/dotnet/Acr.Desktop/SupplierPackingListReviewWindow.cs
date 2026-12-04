@@ -107,7 +107,9 @@ public sealed class SupplierPackingListReviewWindow : Window
                 options.Add(FormatCandidateOption(item));
         }
 
-        foreach (DeclaredItem item in _declaredByCode.Values.OrderBy(x => x.MaterialCode, StringComparer.OrdinalIgnoreCase))
+        foreach (DeclaredItem item in _declaredByCode.Values
+            .OrderBy(x => x.SourceRow ?? int.MaxValue)
+            .ThenBy(x => x.MaterialCode, StringComparer.OrdinalIgnoreCase))
         {
             string norm = SupplierPackingListMatcher.NormalizeMaterialCode(item.MaterialCode);
             if (added.Add(norm))
@@ -166,7 +168,7 @@ public sealed class SupplierPackingListReviewWindow : Window
 
         List<DeclaredItem> missing = _declaredByCode.Values
             .Where(d => d.DeclaredUnits > 0 && !assignedCodes.Contains(SupplierPackingListMatcher.NormalizeMaterialCode(d.MaterialCode)))
-            .OrderBy(d => d.VendorMaterial ?? "", StringComparer.OrdinalIgnoreCase)
+            .OrderBy(d => d.SourceRow ?? int.MaxValue)
             .ThenBy(d => d.MaterialCode, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
