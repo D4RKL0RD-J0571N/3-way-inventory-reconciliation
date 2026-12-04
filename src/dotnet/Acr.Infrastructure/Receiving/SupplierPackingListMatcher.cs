@@ -82,28 +82,36 @@ public static class SupplierPackingListMatcher
 
     private static readonly (string Family, string[] Keywords)[] ColorFamilyDefinitions =
     [
-        ("NAVY", ["AZUL NAVY", "NAVY BLAZER", "DARK NAVY", "NAVY"]),
-        ("LIGHT_BLUE", ["LT BLUE", "LIGHT BLUE", "SKY BLUE", "CELESTE", "OMPHALDOES", "OMPHALODES"]),
-        ("BLUE", ["INFINITY", "INFINTIY", "AZUL", "BLUE"]),
-        ("BLACK", ["NEGRO", "NEGR", "BLACK"]),
-        ("WHITE", ["WHITE BLANCO", "BLANCO", "BLAN", "WHITE"]),
-        ("WINE", ["TAWNY PORT", "BURGUNDY", "MAROON", "VINO", "WINE"]),
-        ("BROWN", ["DK BROWN", "DARK BROWN", "COFFEE", "MOCHA", "CAFE", "BROWN"]),
-        ("BEIGE", ["BEIGE", "BEIG", "KHAKI", "SAND", "TAN"]),
-        ("GREY", ["CASTLEROCK", "CASLEROCK", "GRISAILLE", "CHARCOAL", "IRON", "GREY", "GRAY", "GRIS"]),
-        ("TEAL", ["DRAGONFLY", "TURQUOISE", "TURQUES", "TURQUESA", "TURQ", "TEAL"]),
-        ("GREEN", ["FOREST BIOME", "SEA SPRAY", "FOREST", "OLIVE", "OLIV", "VERDE", "GREEN"]),
-        ("PINK", ["ROSADO", "LOTUS", "ROSA", "PINK", "ROSE"]),
-        ("RED", ["ROJO", "RED"])
+        ("NAVY", ["AZUL NAVY", "NAVY BLAZER", "DARK NAVY", "MARINO", "NAVY"]),
+        ("LIGHT_BLUE", ["LT BLUE", "LIGHT BLUE", "SKY BLUE", "ICE BLUE", "CELESTE", "OMPHALDOES", "OMPHALODES"]),
+        ("BLUE", ["INFINITY", "INFINTIY", "ROYAL", "COBALT", "AZUL", "BLUE"]),
+        ("BLACK", ["JET BLACK", "NEGRO", "NEGR", "BLACK", "BLK"]),
+        ("WHITE", ["WHITE BLANCO", "OFF WHITE", "BLANCO", "BLAN", "WHITE", "IVORY", "CREMA"]),
+        ("WINE", ["TAWNY PORT", "BURGUNDY", "BORDEAUX", "MAROON", "GARNET", "VINO", "WINE"]),
+        ("BROWN", ["DK BROWN", "DARK BROWN", "CHOCOLATE", "COFFEE", "MOCHA", "CAFE", "CACAO", "BROWN", "BRN"]),
+        ("BEIGE", ["BEIGE", "BEIG", "KHAKI", "CAQUI", "STONE", "PIEDRA", "SAND", "ARENA", "OATMEAL", "TAUPE", "TAN"]),
+        ("GREY", ["CASTLEROCK", "CASLEROCK", "GRISAILLE", "HEATHER GREY", "LT GREY", "DK GREY", "CHARCOAL", "SILVER", "PLOMO", "SLATE", "GREY", "GRAY", "GRIS"]),
+        ("IRON", ["IRON"]),
+        ("TURQ", ["DRAGONFLY", "TURQUOISE", "TURQUES", "TURQUESA", "TURQ", "AGUAMARINA", "AQUA"]),
+        ("TEAL", ["PETROLEO", "PETROL", "TEAL"]),
+        ("GREEN", ["FOREST BIOME", "SEA SPRAY", "OLIVE GREEN", "ARMY GREEN", "FOREST", "HUNTER", "EMERALD", "OLIVE", "OLIV", "SAGE", "MENTA", "MINT", "VERDE", "GREEN"]),
+        ("PINK", ["ROSADO", "LOTUS", "FUCSIA", "FUCHSIA", "BLUSH", "CORAL", "ROSA", "PINK", "ROSE"]),
+        ("RED", ["ROJO", "CRIMSON", "RED"]),
+        ("PURPLE", ["MORADO", "VIOLETA", "LAVENDER", "PURPLE", "LILA", "PLUM", "UVA"]),
+        ("YELLOW", ["AMARILLO", "MOSTAZA", "MUSTARD", "YELLOW", "DORADO", "GOLD"]),
+        ("ORANGE", ["NARANJA", "TERRACOTA", "RUST", "ORANGE"])
     ];
 
     private static readonly HashSet<(string, string)> RelatedColorFamilies =
     [
         ("NAVY", "BLUE"), ("BLUE", "NAVY"),
         ("LIGHT_BLUE", "BLUE"), ("BLUE", "LIGHT_BLUE"),
+        ("TURQ", "TEAL"), ("TEAL", "TURQ"),
         ("TEAL", "GREEN"), ("GREEN", "TEAL"),
-        ("TEAL", "LIGHT_BLUE"), ("LIGHT_BLUE", "TEAL"),
-        ("BROWN", "BEIGE"), ("BEIGE", "BROWN")
+        ("TURQ", "LIGHT_BLUE"), ("LIGHT_BLUE", "TURQ"),
+        ("BROWN", "BEIGE"), ("BEIGE", "BROWN"),
+        ("IRON", "BROWN"), ("BROWN", "IRON"),
+        ("IRON", "GREY"), ("GREY", "IRON")
     ];
 
     /// <summary>Splits and normalizes one or more SAP material codes entered as a comma/semicolon/plus/space-delimited list.</summary>

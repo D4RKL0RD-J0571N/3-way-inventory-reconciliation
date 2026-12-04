@@ -230,6 +230,38 @@ public sealed class SupplierPackingListTests : IDisposable
         Assert.Equal((6, 0), allocated["1453139001"]);
     }
 
+    [Fact]
+    public void MatchRows_EqualUnitSharedVendor_DisambiguatesIronGrisAndForestDragonflyTealTurq()
+    {
+        var supplierRows = new List<SupplierPackingListRow>
+        {
+            new("C02-03-72", "MENS POLO SHIRT", 1008, 21, "PL!39", "raw", 1.0, "IRON"),
+            new("C02-03-72", "MENS POLO SHIRT", 1008, 21, "PL!41", "raw", 1.0, "CASLEROCK"),
+            new("C02-03-72", "MENS POLO SHIRT", 1200, 25, "PL!43", "raw", 1.0, "FOREST BIOME"),
+            new("C02-03-72", "MENS POLO SHIRT", 1200, 25, "PL!45", "raw", 1.0, "DRAGONFLY"),
+            new("C03-03-72", "MENS PLUS POLO SHIRT", 1392, 29, "PL!55", "raw", 1.0, "DRAGONFLY")
+        };
+
+        var declaredItems = new List<DeclaredItem>
+        {
+            new() { MaterialCode = "1434036", VendorMaterial = "C02-03-72", Description = "PP 1281855 CAB CAMISA POLO PIQUE MC GRIS", DeclaredUnits = 1008 },
+            new() { MaterialCode = "1453754", VendorMaterial = "C02-03-72", Description = "CAB 1281855 CAMISA POLO PIQUE MC CAFE", DeclaredUnits = 1008 },
+            new() { MaterialCode = "1423636", VendorMaterial = "C02-03-72", Description = "PP 1281855 CAB CAMISA POLO PIQUE MC TEAL", DeclaredUnits = 1200 },
+            new() { MaterialCode = "1434038", VendorMaterial = "C02-03-72", Description = "PP 1281855 CAB CAMISA POLO PIQUE MC TURQ", DeclaredUnits = 1200 },
+            new() { MaterialCode = "1423614", VendorMaterial = "C03-03-72", Description = "PP 1281856 CAB CAMISA POLO PIQUE MC TEAL", DeclaredUnits = 1392 },
+            new() { MaterialCode = "1423610", VendorMaterial = "C03-03-72", Description = "PP 1281856 CAB CAMISA POLO PIQUE MC BEIG", DeclaredUnits = 1392 }
+        };
+
+        IReadOnlyList<MatchedSupplierPackingListGroup> matched =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+
+        Assert.Equal("1434036", matched.Single(m => m.SupplierCode == "C02-03-72" && m.Color == "CASLEROCK").TargetMaterialCode);
+        Assert.Equal("1453754", matched.Single(m => m.SupplierCode == "C02-03-72" && m.Color == "IRON").TargetMaterialCode);
+        Assert.Equal("1423636", matched.Single(m => m.SupplierCode == "C02-03-72" && m.Color == "FOREST BIOME").TargetMaterialCode);
+        Assert.Equal("1434038", matched.Single(m => m.SupplierCode == "C02-03-72" && m.Color == "DRAGONFLY").TargetMaterialCode);
+        Assert.Equal("1423614", matched.Single(m => m.SupplierCode == "C03-03-72" && m.Color == "DRAGONFLY").TargetMaterialCode);
+    }
+
     private static Row MakeRow(uint rowIndex, string[] values)
     {
         var row = new Row { RowIndex = rowIndex };
