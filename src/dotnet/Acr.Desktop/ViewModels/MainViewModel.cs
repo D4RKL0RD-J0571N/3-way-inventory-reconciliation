@@ -658,7 +658,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var dlg = new OpenFileDialog
         {
-            Filter = "Packing List (Excel o PDF; imágenes requieren OCR) (*.xls;*.xlsx;*.xlsm;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff)|*.xls;*.xlsx;*.xlsm;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff|Todos los archivos (*.*)|*.*",
+            Filter = "Packing List (Excel, CSV o PDF; imágenes requieren OCR) (*.xls;*.xlsx;*.xlsm;*.csv;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff)|*.xls;*.xlsx;*.xlsm;*.csv;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff|Todos los archivos (*.*)|*.*",
             Title = "Seleccionar Packing List del proveedor"
         };
         if (dlg.ShowDialog() == true)
@@ -1078,29 +1078,38 @@ public sealed partial class MainViewModel : ObservableObject
     private void InitializeSopManualText()
     {
         SopManualText =
-@"MANUAL OPERATIVO Y PROTOCOLO DE CONCILIACIÓN DE RECEPCIONES (SOP ALMACEMA C001)
+@"MANUAL INTEGRAL DE PROCESOS CEDI C001 — TIENDAS EKONO / ALMACEMA (v1.6)
 
-1. REGLA CARDINAL DE DISCREPANCIAS
-- Las unidades faltantes y las unidades sobrantes NUNCA se compensan entre sí algebraicamente.
-- Un faltante de 60 unidades y un sobrante de 48 unidades generan un faltante bruto de 60 UN y un sobrante de 48 UN (no un faltante neto de 12 UN).
-- La Nota de Crédito (NCR) se calcula exclusivamente sobre faltantes o mercancía con daño físico real.
+1. REGLA CARDINAL DE DISCREPANCIAS Y 3-WAY
+- Ninguna fuente aislada tiene autoridad absoluta: el cierre exige cuadre entre Aduana/PO (43/41), Muelle (CONTROL DATA) y SAP (MB51 101-102).
+- Faltantes y sobrantes NUNCA se compensan algebraicamente entre sí (Regla Cardinal).
+- En CONTROL DATA tomar SIEMPRE 'TOTAL DE UNIDADES' (ALISTO + A001 + A004 + Especial), nunca solo ALISTO.
 
-2. REGLA DEL BULTO CERO Y MATERIALES SIN MOVIMIENTO
-- Cuando un material tiene 0 unidades pedidas, 0 recibidas y 0 bultos en ambas fuentes, se clasifica como 'SIN MOVIMIENTO (0 TOTAL)'.
-- Al generar las tiras para pegado en Excel (AS:AT y AW:AY) y la hoja 'Bultos', los materiales en cero se omiten por defecto para evitar desfases de celdas.
+2. INGRESO SAP S/4HANA + EMBEDDED EWM (C001)
+- Solo Pedidos de Nacionalización 41... en ingresos (ME80FN: Tipo F, 9 cols hasta UMP, Alm. A001).
+- Monitor (/SCWM/MON): Atributos masivos Z1 / C001 / ZALB / PICK / Z001.
+- VL31N (Ident. ext. = IMP-XXX) -> /SCWM/PRDI Embalar (Ctrl+F3, Mat. 8000018, HU 18 dígitos) -> salir/reentrar PRDI -> Tarea hacia CLARIFICACION -> Confi.tarea.alma.fondo (doble Status C).
+- /SCWM/RFUI (C001, TermEstán. YE00): atajo 522 (05-02-02), ClProc Y999, TipUMp Z002 -> UbicDest IMP-XXX.
 
-3. EMPAQUE CANÓNICO Y UNIDADES SUELTAS
-- Formato estándar compuesto: 'NxM KxP' (ej. '8*48 1*36' para 8 bultos enteros de 48 y 1 bulto complementario de 36).
-- Si existen unidades complementarias pero no hay bulto adicional (Layout #4 o muelle), se representa como '8*48 +36' (unidades sueltas sin deducir un cartón fantasma).
+3. REGLA DEL BULTO CERO Y EMPAQUE CANÓNICO
+- Líneas sin movimiento o diferidas (Parte B/C en RADAR): 0 en AS:AT y AW:AY (nunca bulto fantasma 1).
+- Formato canónico: '8*48 1*36' (complemento) vs '8*48 +36' (unidades sueltas sin caja extra).
 
-4. PROTOCOLO DE CANDIDATOS A REVUELTO
-- Dos materiales con discrepancias opuestas de idéntica magnitud se evalúan por:
-  a) Mismo proveedor o estilo similar.
-  b) Misma categoría y discrepancia opuesta en bultos (Confirmed).
-  c) Discrepancia opuesta en bultos o misma categoría (Probable).
-  d) Magnitud idéntica de unidades sin otros factores (Possible).
+4. 5 COMPUERTAS ANTES DE NCR Y FLUJO COMPLETO SOP-NCR-01 (40...)
+- Compuertas: (1) CC aprobado (Montaje a Ciegas = NCR $0.00), (2) 4 destinos sumados, (3) Descartar Parte B en RADAR, (4) Descartar Revuelto en EINA/STPO, (5) Cuadre MB51 (101-102).
+- Flujo NCR (solo faltante/daño confirmado):
+  1) /SCWM/PACK (C001 / AC03 / UM 1 -> F8): crear HU 8000021 en AJUSTES <USUARIO>.
+  2) /SCWM/RFUI 427: extraer unidades desde UMpOr (IMP) hacia HU nueva 8000021.
+  3) /SCWM/RFUI 522 (Y999 / Z002): mover HU nueva a ubicación NOTAS DE CREDITO.
+  4) /SCWM/MON: Modificar clase de stock F1->Q3 (si es F2, hacer F2->F1->Q3; nunca F2->Q3 directo), marcar Cantidad total.
+  5) MM60 (Material + C001 -> GCP y Precio CRC) ÷ tipo de cambio compra más bajo BCCR (PROHIBIDO VKP2).
+  6) ME21N: seleccionar primero 'Devol. prov. Importac.', CIMP, GCP, Sociedad 1000, A001/C001, texto bilingüe + INVOICE, grabar 1 sola vez -> 40... + PDF + PPT + 2 copias.
 
-5. EXPORTACIÓN MACRO-SAFE (.XLSM)
-- Toda exportación a archivo .xlsm preserva el bloque binario xl/vbaProject.bin y valida su hash SHA-256 antes y después de escribir datos.";
+5. BTS (SOBRANTES / REVUELTOS), DESPACHO (641) Y ELIMINACIÓN EN 45...
+- BTS (solo sobrantes, revueltos y saldos PRK -> Outlet): el cierre NO sale hasta despachar el último BTS. Pedidos 8000 trabados: Monitor (Cola mensajes) + /SCWM/ERP_STOCKCHECK + MB5T uno por uno.
+- Cierre Despacho (CIERRE DESP): calcular SIEMPRE 1° Unidades (= Distribuida × Curva) y 2° Bultos (= Unidades ÷ Empaque). Checklist de 11 docs (1-4 impresos, 5-11 digitales).
+- Eliminar posiciones en Pedidos 45... (SOP-IMP-06B): ME80FN (Ctd.máx. y Tipo vacíos) -> doble clic en 45... (ME23N) -> F7 -> marcar filas -> Basurero (Borrar) -> Sí -> Ctrl+S -> Grabar.
+- Ajustes de inventario EWM (/SCWM/DIFF_ANALYZER): 711 = BAJA (- stock), 712 = ALZA (+ stock).
+- Exportación Macro-Safe .xlsm: preserva xl/vbaProject.bin y valida SHA-256 antes y después.";
     }
 }
