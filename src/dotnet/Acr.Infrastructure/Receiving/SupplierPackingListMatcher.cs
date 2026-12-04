@@ -8,7 +8,7 @@ namespace Acr.Infrastructure.Receiving;
 
 /// <summary>Selectable closure material candidate shown in packing list review.</summary>
 /// <param name="MaterialCode">Normalized or raw SAP material code in the closure template.</param>
-/// <param name="DisplayLabel">Human-readable label shown in the dropdown selector.</param>
+/// <param name="DisplayLabel">Human-readable label shown in the selector.</param>
 public sealed record MaterialCandidateOption(string MaterialCode, string DisplayLabel)
 {
     /// <inheritdoc />
@@ -33,7 +33,7 @@ public sealed record MatchedSupplierPackingListGroup
     /// <summary>Contributing sheet/file row locations.</summary>
     public required string SourceLocation { get; init; }
 
-    /// <summary>Matched closure SAP material code, or empty when operator resolution is required.</summary>
+    /// <summary>Matched closure SAP material code(s), comma-separated when multi-material, or empty when unresolved.</summary>
     public required string TargetMaterialCode { get; init; }
 
     /// <summary>Suggested SAP material candidate(s) when <see cref="TargetMaterialCode"/> is empty.</summary>
@@ -57,12 +57,12 @@ public sealed record MatchedSupplierPackingListGroup
     /// <summary>Individual packing list rows aggregated into this group.</summary>
     public required IReadOnlyList<SupplierPackingListRow> SourceRows { get; init; }
 
-    /// <summary>Candidate SAP codes sharing the supplier reference, ordered by match score.</summary>
+    /// <summary>Candidate SAP codes sharing the supplier reference, ordered by relevance.</summary>
     public required IReadOnlyList<string> VendorCandidateCodes { get; init; }
 }
 
 /// <summary>
-/// Groups supplier packing list lines by material + color/variant and resolves matches
+/// Groups supplier packing list lines by material + color/variant and resolves 1:1 or 1:N matches
 /// against closure <see cref="DeclaredItem"/> records, including shared <c>MAT. PROVEEDOR</c> references.
 /// </summary>
 public static class SupplierPackingListMatcher
@@ -106,6 +106,132 @@ public static class SupplierPackingListMatcher
         ("BROWN", "BEIGE"), ("BEIGE", "BROWN")
     ];
 
+    /// <summary>Splits and normalizes one or more SAP material codes entered as a comma/semicolon/plus/space-delimited list.</summary>
+    public static IReadOnlyList<string> ParseTargetMaterialCodes(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return Array.Empty<string>();
+
+        var codes = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string token in raw.Split([',', ';', '+', '\r', '\n', '\t', ' '], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string norm = NormalizeMaterialCode(token);
+            if (norm.Length > 0 && seen.Add(norm))
+                codes.Add(norm);
+        }
+        return codes;
+    }
+
+    /// <summary>
+    /// Allocates accepted Packing List units and cartons across one or more target SAP materials
+    /// proportionally to their declared Pedido 41 units, assigning 0 cartons to loose/variante-suelta lines
+    /// when paired with prepack (<c>PRK</c>) materials.
+    /// </summary>
+    public static IReadOnlyDictionary<string, (int? Units, int? Cartons)> AllocateAcrossTargets(
+        IReadOnlyList<string> targetCodes,
+        int? totalUnits,
+        int? totalCartons,
+        IReadOnlyDictionary<string, DeclaredItem> declaredByCode,
+        IReadOnlyDictionary<string, QcInspectionItem>? qcByCode = null)
+    {
+        var result = new Dictionary<string, (int? Units, int? Cartons)>(StringComparer.OrdinalIgnoreCase);
+        if (targetCodes.Count == 0)
+            return result;
+
+        if (targetCodes.Count == 1)
+        {
+            result[targetCodes[0]] = (totalUnits, totalCartons);
+            return result;
+        }
+
+        List<int> weights = targetCodes
+            .Select(code => declaredByCode.TryGetValue(code, out DeclaredItem? d) && d.DeclaredUnits > 0 ? d.DeclaredUnits : 1)
+            .ToList();
+
+        int[] unitAlloc = totalUnits.HasValue
+            ? AllocateProportional(totalUnits.Value, weights)
+            : [];
+
+        int[] cartonAlloc = [];
+        if (totalCartons.HasValue)
+        {
+            List<int> cartonWeights = BuildCartonWeights(targetCodes, declaredByCode, qcByCode);
+            cartonAlloc = AllocateProportional(totalCartons.Value, cartonWeights);
+        }
+
+        for (int i = 0; i < targetCodes.Count; i++)
+        {
+            int? u = totalUnits.HasValue ? unitAlloc[i] : null;
+            int? c = totalCartons.HasValue ? cartonAlloc[i] : null;
+            result[targetCodes[i]] = (u, c);
+        }
+        return result;
+    }
+
+    private static List<int> BuildCartonWeights(
+        IReadOnlyList<string> targetCodes,
+        IReadOnlyDictionary<string, DeclaredItem> declaredByCode,
+        IReadOnlyDictionary<string, QcInspectionItem>? qcByCode)
+    {
+        bool hasPrepack = targetCodes.Any(code =>
+            declaredByCode.TryGetValue(code, out DeclaredItem? d) &&
+            string.Equals(d.Uom, "PRK", StringComparison.OrdinalIgnoreCase));
+
+        var weights = new List<int>(targetCodes.Count);
+        foreach (string code in targetCodes)
+        {
+            declaredByCode.TryGetValue(code, out DeclaredItem? decl);
+            QcInspectionItem? qc = qcByCode is not null && qcByCode.TryGetValue(code, out QcInspectionItem? q) ? q : null;
+
+            bool isLooseVariant = hasPrepack &&
+                ((qc?.IsVarianteSuelta ?? false) ||
+                 (decl is not null && string.Equals(decl.Uom, "UN", StringComparison.OrdinalIgnoreCase) && decl.DeclaredUnits < 12));
+            int fallbackUnits = decl is not null ? decl.DeclaredUnits : 1;
+            weights.Add(isLooseVariant ? 0 : Math.Max(1, fallbackUnits));
+        }
+
+        if (weights.All(w => w == 0))
+            return targetCodes.Select(_ => 1).ToList();
+        return weights;
+    }
+
+    private static int[] AllocateProportional(int total, IReadOnlyList<int> weights)
+    {
+        int count = weights.Count;
+        var alloc = new int[count];
+        if (total <= 0 || count == 0)
+            return alloc;
+
+        long weightSum = weights.Sum(w => (long)Math.Max(0, w));
+        if (weightSum <= 0)
+        {
+            alloc[0] = total;
+            return alloc;
+        }
+
+        var remainders = new (int Index, double Rem)[count];
+        int assigned = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int w = Math.Max(0, weights[i]);
+            double exact = (double)total * w / weightSum;
+            int floor = (int)Math.Floor(exact);
+            alloc[i] = floor;
+            assigned += floor;
+            remainders[i] = (i, exact - floor);
+        }
+
+        int missing = total - assigned;
+        foreach (var entry in remainders.Where(x => weights[x.Index] > 0).OrderByDescending(x => x.Rem))
+        {
+            if (missing <= 0) break;
+            alloc[entry.Index]++;
+            missing--;
+        }
+        return alloc;
+    }
+
     /// <summary>Aggregates declared items by SAP code so multi-PO materials compare with full totals.</summary>
     public static IReadOnlyDictionary<string, DeclaredItem> BuildAggregatedDeclaredMap(IReadOnlyList<DeclaredItem> declaredItems)
     {
@@ -144,7 +270,7 @@ public static class SupplierPackingListMatcher
 
         ResolveUniqueMatches(drafts, declaredByCode, declaredByVendorCode, results, claimedTargets, sharedVendorIndices);
         ResolveSharedVendorGroups(drafts, declaredByVendorCode, results, claimedTargets, sharedVendorIndices);
-        FillRemainingUnmatched(drafts, declaredByCode.Values.ToList(), declaredByVendorCode, results);
+        FillRemainingUnmatched(drafts, declaredByCode.Values.ToList(), declaredByVendorCode, results, claimedTargets);
 
         return results.Select(r => r!).ToList();
     }
@@ -265,7 +391,14 @@ public static class SupplierPackingListMatcher
                 if (remainingCandidates.Count == 0 || unresolvedRows.Count == 0)
                     break;
 
-                madeProgress = TryAssignSharedPass(drafts, unresolvedRows, remainingCandidates, results, claimedTargets);
+                if (TryAssignSharedPass(drafts, unresolvedRows, remainingCandidates, results, claimedTargets))
+                {
+                    madeProgress = true;
+                    continue;
+                }
+
+                if (TryAssignMultiTargetPass(drafts, unresolvedRows, remainingCandidates, results, claimedTargets))
+                    madeProgress = true;
             }
         }
     }
@@ -306,6 +439,94 @@ public static class SupplierPackingListMatcher
             assignedAny = true;
         }
         return assignedAny;
+    }
+
+    private static bool TryAssignMultiTargetPass(
+        List<RowDraft> drafts,
+        List<int> unresolvedRows,
+        List<DeclaredItem> remainingCandidates,
+        MatchedSupplierPackingListGroup?[] results,
+        HashSet<string> claimedTargets)
+    {
+        foreach (int rowIdx in unresolvedRows)
+        {
+            RowDraft draft = drafts[rowIdx];
+            if (!draft.Units.HasValue || draft.Units.Value <= 0)
+                continue;
+
+            // Only combine candidates that either match the row's color family or represent all remaining unclaimed targets for a single remaining row.
+            List<DeclaredItem> colorAligned = remainingCandidates
+                .Where(c => ComputeColorScore(draft.Color, draft.Description, c.Description ?? "") > 0)
+                .ToList();
+
+            List<DeclaredItem>? subset = FindUniqueSumSubset(colorAligned, draft.Units.Value);
+            if (subset is null && unresolvedRows.Count == 1 && remainingCandidates.Count <= 4)
+                subset = FindUniqueSumSubset(remainingCandidates, draft.Units.Value);
+
+            if (subset is not { Count: >= 2 })
+                continue;
+
+            foreach (DeclaredItem item in subset)
+                claimedTargets.Add(NormalizeMaterialCode(item.MaterialCode));
+
+            string joinedCodes = string.Join(", ", subset.Select(c => c.MaterialCode));
+            results[rowIdx] = CreateGroup(
+                draft,
+                "MAT. PROVEEDOR (Multi)",
+                joinedCodes,
+                "",
+                remainingCandidates.Select(c => c.MaterialCode).ToList(),
+                autoAccept: true);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static List<DeclaredItem>? FindUniqueSumSubset(List<DeclaredItem> candidates, int targetUnits)
+    {
+        if (candidates.Count < 2 || candidates.Count > 12)
+            return null;
+
+        List<List<DeclaredItem>> matches = [];
+        int maxSize = Math.Min(4, candidates.Count);
+        for (int size = 2; size <= maxSize; size++)
+            CollectSubsetMatches(candidates, targetUnits, size, 0, [], 0, matches);
+
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    private static void CollectSubsetMatches(
+        List<DeclaredItem> candidates,
+        int targetUnits,
+        int targetSize,
+        int startIdx,
+        List<DeclaredItem> current,
+        int runningSum,
+        List<List<DeclaredItem>> matches)
+    {
+        if (matches.Count > 1)
+            return;
+
+        if (current.Count == targetSize)
+        {
+            if (runningSum == targetUnits)
+                matches.Add(new List<DeclaredItem>(current));
+            return;
+        }
+
+        for (int i = startIdx; i < candidates.Count; i++)
+        {
+            int nextSum = runningSum + candidates[i].DeclaredUnits;
+            if (nextSum > targetUnits)
+                continue;
+
+            current.Add(candidates[i]);
+            CollectSubsetMatches(candidates, targetUnits, targetSize, i + 1, current, nextSum, matches);
+            current.RemoveAt(current.Count - 1);
+            if (matches.Count > 1)
+                return;
+        }
     }
 
     private static (DeclaredItem? Winner, int Score, string Reason) PickUnambiguousCandidate(
@@ -406,7 +627,8 @@ public static class SupplierPackingListMatcher
         List<RowDraft> drafts,
         List<DeclaredItem> aggregatedDeclared,
         Dictionary<string, List<DeclaredItem>> declaredByVendorCode,
-        MatchedSupplierPackingListGroup?[] results)
+        MatchedSupplierPackingListGroup?[] results,
+        HashSet<string> claimedTargets)
     {
         for (int i = 0; i < drafts.Count; i++)
         {
@@ -416,16 +638,24 @@ public static class SupplierPackingListMatcher
             RowDraft draft = drafts[i];
             if (declaredByVendorCode.TryGetValue(draft.NormalizedSupplierCode, out List<DeclaredItem>? vendorCandidates))
             {
-                List<string> candidateCodes = vendorCandidates
-                    .OrderByDescending(c => ScoreCandidate(draft, c).TotalScore)
+                List<DeclaredItem> unclaimedFirst = vendorCandidates
+                    .OrderBy(c => claimedTargets.Contains(NormalizeMaterialCode(c.MaterialCode)) ? 1 : 0)
+                    .ThenByDescending(c => ScoreCandidate(draft, c).TotalScore)
+                    .ToList();
+
+                List<string> suggestionList = unclaimedFirst
+                    .Where(c => !claimedTargets.Contains(NormalizeMaterialCode(c.MaterialCode)))
                     .Select(c => c.MaterialCode)
                     .ToList();
+                if (suggestionList.Count == 0)
+                    suggestionList = unclaimedFirst.Select(c => c.MaterialCode).ToList();
+
                 results[i] = CreateGroup(
                     draft,
                     "MAT. PROVEEDOR ambiguo",
                     "",
-                    string.Join(", ", candidateCodes),
-                    candidateCodes,
+                    string.Join(", ", suggestionList),
+                    unclaimedFirst.Select(c => c.MaterialCode).ToList(),
                     autoAccept: false);
             }
             else

@@ -196,6 +196,40 @@ public sealed class SupplierPackingListTests : IDisposable
         Assert.Equal(15, item.PhysicalCartons);
     }
 
+    [Fact]
+    public void MatchRowsAndAllocate_MultiTargetRow_ResolvesCombinedSubsetAndAllocatesLooseVariantCartons()
+    {
+        var supplierRows = new List<SupplierPackingListRow>
+        {
+            new("26C03-02-32", "MENS PLUS SHIRT", 414, 9, "PL!69", "raw", 1.0, "BROWN"),
+            new("26C03-02-32", "MENS PLUS SHIRT", 432, 9, "PL!71", "raw", 1.0, "WINE")
+        };
+
+        var declaredItems = new List<DeclaredItem>
+        {
+            new() { MaterialCode = "1453179", VendorMaterial = "26C03-02-32", Description = "CAB 1453139 CAMISA ML CAFE", DeclaredUnits = 408, Uom = "PRK" },
+            new() { MaterialCode = "1453139001", VendorMaterial = "26C03-02-32", Description = "CAMISA ML, Cafe, 2XL", DeclaredUnits = 6, Uom = "UN" },
+            new() { MaterialCode = "1453180", VendorMaterial = "26C03-02-32", Description = "CAB 1453139 CAMISA ML VINO", DeclaredUnits = 432, Uom = "PRK" }
+        };
+
+        IReadOnlyList<MatchedSupplierPackingListGroup> matched =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+
+        MatchedSupplierPackingListGroup brown = matched.Single(m => m.Color == "BROWN");
+        Assert.Equal("MAT. PROVEEDOR (Multi)", brown.MatchType);
+        Assert.True(brown.AutoAcceptUnits);
+
+        IReadOnlyList<string> parsed = SupplierPackingListMatcher.ParseTargetMaterialCodes(brown.TargetMaterialCode);
+        Assert.Equal(["1453179", "1453139001"], parsed);
+
+        IReadOnlyDictionary<string, DeclaredItem> declMap = SupplierPackingListMatcher.BuildAggregatedDeclaredMap(declaredItems);
+        IReadOnlyDictionary<string, (int? Units, int? Cartons)> allocated =
+            SupplierPackingListMatcher.AllocateAcrossTargets(parsed, brown.Units, brown.Cartons, declMap);
+
+        Assert.Equal((408, 9), allocated["1453179"]);
+        Assert.Equal((6, 0), allocated["1453139001"]);
+    }
+
     private static Row MakeRow(uint rowIndex, string[] values)
     {
         var row = new Row { RowIndex = rowIndex };
