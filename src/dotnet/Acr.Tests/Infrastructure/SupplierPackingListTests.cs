@@ -1,0 +1,214 @@
+using Acr.Core.Models;
+using Acr.Infrastructure.Receiving;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Spreadsheet;
+
+namespace Acr.Tests.Infrastructure;
+
+public sealed class SupplierPackingListTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public SupplierPackingListTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"AcrPlTests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+                Directory.Delete(_tempRoot, recursive: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    [Fact]
+    public void Read_ExcelWithQtyPerCartonAndTotalQty_SelectsTotalQtyAndColor()
+    {
+        string path = Path.Combine(_tempRoot, "pl_total_qty.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            Sheets sheets = wbPart.Workbook.AppendChild(new Sheets());
+            sheets.AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "Packing List" });
+
+            sd.AppendChild(MakeRow(1, ["CENTRE ZONE LTD."]));
+            sd.AppendChild(MakeRow(11, ["CTN NO.", "STYLE NO", "DESCRIPTION OF GOODS", "COLOR", "TOTAL CTNS", "QTY/CTN (PCS)", "TOTAL QTY ( PCS )", "QTY ( doz)"]));
+            sd.AppendChild(MakeRow(14, ["18-35", "24C02-02-600", "MENS SHIRT", "BEIGE", "18", "48", "864", "72"]));
+            sd.AppendChild(MakeRow(19, ["49-62", "24C03-12-05", "MENS PLUS SHIRT", "NAVY", "14", "48", "672", "56"]));
+            sd.AppendChild(MakeRow(20, ["63", "24C03-12-05", "MENS PLUS SHIRT", "NAVY", "1", "24", "24", "2"]));
+            sd.AppendChild(MakeRow(21, ["1-14", "24C03-12-05", "MENS PLUS SHIRT", "BLANCO", "14", "48", "672", "56"]));
+            wbPart.Workbook.Save();
+        }
+
+        IReadOnlyList<SupplierPackingListRow> rows = SupplierPackingListReader.Read(path);
+
+        Assert.Equal(4, rows.Count);
+        Assert.Equal("24C02-02-600", rows[0].MaterialCode);
+        Assert.Equal("BEIGE", rows[0].Color);
+        Assert.Equal(864, rows[0].Units);
+        Assert.Equal(18, rows[0].Cartons);
+        Assert.Equal(672, rows[1].Units);
+        Assert.Equal(24, rows[2].Units);
+    }
+
+    [Fact]
+    public void Read_CsvPackingList_ExtractsTotalUnitsCartonsAndColor()
+    {
+        string path = Path.Combine(_tempRoot, "pl_export.csv");
+        File.WriteAllText(path,
+            "CENTRE ZONE LTD.,,,,,,,\n" +
+            "CTN NO.,STYLE NO,DESCRIPTION OF GOODS,COLOR,TOTAL CTNS,QTY/CTN (PCS),TOTAL QTY ( PCS )\n" +
+            "18-35,24C02-02-600,MENS SHIRT,BEIGE,18,48,864\n" +
+            "SUB,,,,18,,864\n");
+
+        IReadOnlyList<SupplierPackingListRow> rows = SupplierPackingListReader.Read(path);
+
+        Assert.Single(rows);
+        Assert.Equal("24C02-02-600", rows[0].MaterialCode);
+        Assert.Equal("BEIGE", rows[0].Color);
+        Assert.Equal(864, rows[0].Units);
+        Assert.Equal(18, rows[0].Cartons);
+    }
+
+    [Fact]
+    public void MatchRows_SharedVendorMaterial_SeparatesColorsAggregatesSplitCartonsAndResolvesDisambiguatedVariants()
+    {
+        var supplierRows = new List<SupplierPackingListRow>
+        {
+            new("24C03-12-05", "MENS PLUS SHIRT", 672, 14, "PL!19", "raw", 1.0, "NAVY"),
+            new("24C03-12-05", "MENS PLUS SHIRT", 24, 1, "PL!20", "raw", 1.0, "NAVY"),
+            new("24C03-12-05", "MENS PLUS SHIRT", 672, 14, "PL!21", "raw", 1.0, "BLANCO"),
+            new("26C02-02-98", "MENS SHIRT", 576, 12, "PL!66", "raw", 1.0, "BROWN"),
+            new("26C02-02-98", "MENS SHIRT", 576, 12, "PL!67", "raw", 1.0, "WINE"),
+            // Genuine tie: two blue variants with identical units on same style
+            new("C02-03-72", "MENS POLO SHIRT", 2016, 42, "PL!35", "raw", 1.0, "NAVY BLAZER"),
+            new("C02-03-72", "MENS POLO SHIRT", 2016, 42, "PL!38", "raw", 1.0, "INFINTIY")
+        };
+
+        var declaredItems = new List<DeclaredItem>
+        {
+            new() { MaterialCode = "1427075", VendorMaterial = "24C03-12-05", Description = "PP 1427063 CAB CAMISA MC AZUL NAVY", DeclaredUnits = 696 },
+            new() { MaterialCode = "1427076", VendorMaterial = "24C03-12-05", Description = "PP 1427063 CAB CAMISA MC BLANCO", DeclaredUnits = 672 },
+            new() { MaterialCode = "1454001", VendorMaterial = "26C02-02-98", Description = "CAB 1453161 CAMISA ML CAFE", DeclaredUnits = 576 },
+            new() { MaterialCode = "1454002", VendorMaterial = "26C02-02-98", Description = "CAB 1453161 CAMISA ML VINO", DeclaredUnits = 576 },
+            new() { MaterialCode = "1423633", VendorMaterial = "C02-03-72", Description = "PP 1281855 CAB CAMISA POLO PIQUE MC AZUL", DeclaredUnits = 2016 },
+            new() { MaterialCode = "1446894", VendorMaterial = "C02-03-72", Description = "CAB 1281855 CAMISA POLO PIQUE MC AZUL", DeclaredUnits = 2016 }
+        };
+
+        IReadOnlyList<MatchedSupplierPackingListGroup> matched =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+
+        Assert.Equal(6, matched.Count);
+
+        MatchedSupplierPackingListGroup navy = matched.Single(m => m.SupplierCode == "24C03-12-05" && m.Color == "NAVY");
+        Assert.Equal(696, navy.Units);
+        Assert.Equal(15, navy.Cartons);
+        Assert.Equal("1427075", navy.TargetMaterialCode);
+        Assert.True(navy.AutoAcceptUnits);
+
+        MatchedSupplierPackingListGroup blanco = matched.Single(m => m.SupplierCode == "24C03-12-05" && m.Color == "BLANCO");
+        Assert.Equal("1427076", blanco.TargetMaterialCode);
+
+        MatchedSupplierPackingListGroup brown = matched.Single(m => m.SupplierCode == "26C02-02-98" && m.Color == "BROWN");
+        Assert.Equal("1454001", brown.TargetMaterialCode);
+
+        MatchedSupplierPackingListGroup wine = matched.Single(m => m.SupplierCode == "26C02-02-98" && m.Color == "WINE");
+        Assert.Equal("1454002", wine.TargetMaterialCode);
+
+        MatchedSupplierPackingListGroup navyBlazer = matched.Single(m => m.SupplierCode == "C02-03-72" && m.Color == "NAVY BLAZER");
+        Assert.Equal("", navyBlazer.TargetMaterialCode);
+        Assert.Equal("MAT. PROVEEDOR ambiguo", navyBlazer.MatchType);
+        Assert.False(navyBlazer.AutoAcceptUnits);
+        Assert.Contains("1423633", navyBlazer.SuggestedMaterialCode);
+        Assert.Contains("1446894", navyBlazer.SuggestedMaterialCode);
+    }
+
+    [Fact]
+    public void Pipeline_DuplicatePoAndQcRowsWithOverride_DoesNotThrowOrDoubleCount()
+    {
+        string qcPath = Path.Combine(_tempRoot, "dup_qc.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(qcPath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            wbPart.Workbook.AppendChild(new Sheets()).AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CONTROL DATA" });
+            sd.AppendChild(MakeRow(3, ["CONTENEDOR", "IMP-910"]));
+            sd.AppendChild(MakeRow(5, ["TARIMA", "MAT. PROVEEDOR", "MATERIAL", "UM", "BULTOS ENTEROS", "UNIDADES POR BULTO", "TOTAL DE BULTOS", "TOTAL DE UNIDADES"]));
+            sd.AppendChild(MakeRow(6, ["1", "V910", "1423606", "PRK", "10", "48", "10", "480"]));
+            sd.AppendChild(MakeRow(7, ["2", "V910", "1423606", "PRK", "5", "48", "5", "240"]));
+            wbPart.Workbook.Save();
+        }
+
+        string clPath = Path.Combine(_tempRoot, "dup_cierre.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(clPath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            wbPart.Workbook.AppendChild(new Sheets()).AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CIERRE RECEP" });
+            sd.AppendChild(MakeRow(1, ["CONTENEDOR", "IMP-910"]));
+            var h = new Row { RowIndex = 12 };
+            h.AppendChild(new Cell { CellReference = "D12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("MAT. PROVEEDOR")) });
+            h.AppendChild(new Cell { CellReference = "E12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("MATERIAL")) });
+            h.AppendChild(new Cell { CellReference = "G12", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("CANTIDAD PEDIDO 41")) });
+            sd.AppendChild(h);
+            foreach (uint rIdx in new uint[] { 13, 14 })
+            {
+                var r = new Row { RowIndex = rIdx };
+                r.AppendChild(new Cell { CellReference = $"D{rIdx}", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("V910")) });
+                r.AppendChild(new Cell { CellReference = $"E{rIdx}", DataType = CellValues.InlineString, InlineString = new InlineString(new Text("1423606")) });
+                r.AppendChild(new Cell { CellReference = $"G{rIdx}", DataType = CellValues.Number, CellValue = new CellValue("360") });
+                sd.AppendChild(r);
+            }
+            wbPart.Workbook.Save();
+        }
+
+        var result = ReceivingPipeline.Execute(new ReceivingPipelineOptions
+        {
+            QcFilePath = qcPath,
+            ClosureTemplatePath = clPath,
+            SupplierPackingListOverrides = new Dictionary<string, SupplierPackingListOverride>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["1423606"] = new(720, 15, "pl.xlsx", "PL!1", "PL!1")
+            }
+        });
+
+        DiscrepancyItem item = Assert.Single(result.Comparison.Items);
+        Assert.Equal(720, item.DeclaredUnits);
+        Assert.Equal(720, item.PhysicalUnits);
+        Assert.Equal(720, item.PackingListUnits);
+        Assert.Equal(15, item.DeclaredCartons);
+        Assert.Equal(15, item.PhysicalCartons);
+    }
+
+    private static Row MakeRow(uint rowIndex, string[] values)
+    {
+        var row = new Row { RowIndex = rowIndex };
+        for (int i = 0; i < values.Length; i++)
+        {
+            string col = ((char)('A' + i)).ToString();
+            row.AppendChild(new Cell
+            {
+                CellReference = $"{col}{rowIndex}",
+                DataType = CellValues.InlineString,
+                InlineString = new InlineString(new Text(values[i]))
+            });
+        }
+        return row;
+    }
+}

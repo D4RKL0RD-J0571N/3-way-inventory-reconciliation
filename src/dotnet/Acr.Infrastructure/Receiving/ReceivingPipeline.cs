@@ -18,6 +18,13 @@ public sealed record ReceivingPipelineOptions
     /// <summary>Path to the closure template (<c>CIERRE RECEP</c>) workbook.</summary>
     public required string ClosureTemplatePath { get; init; }
 
+    /// <summary>Optional operator-reviewed Packing List overrides keyed by normalized SAP material code.</summary>
+    public IReadOnlyDictionary<string, SupplierPackingListOverride> SupplierPackingListOverrides { get; init; }
+        = new Dictionary<string, SupplierPackingListOverride>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Optional source path for the operator-reviewed supplier list.</summary>
+    public string? SupplierPackingListPath { get; init; }
+
     /// <summary>Optional destination path to export a populated macro-safe closure workbook.</summary>
     public string? ExportOutputPath { get; init; }
 
@@ -41,6 +48,13 @@ public sealed record ReceivingPipelineResult
 {
     /// <summary>Resolved container identifier.</summary>
     public required string ContainerId { get; init; }
+
+    /// <summary>Supplier document and accepted per-material values used for this run, when supplied.</summary>
+    public string? SupplierPackingListPath { get; init; }
+
+    /// <summary>Accepted fields and source locations, keyed by normalized material code.</summary>
+    public IReadOnlyDictionary<string, SupplierPackingListOverride> SupplierPackingListOverrides { get; init; }
+        = new Dictionary<string, SupplierPackingListOverride>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Parsed QC inspection report.</summary>
     public required QcInspectionReport QcReport { get; init; }
@@ -140,6 +154,32 @@ public static class ReceivingPipeline
         }
 
         ClosureTemplateData templateData = ClosureTemplateReader.ReadDeclaredItems(closurePath, options.SafetyGuard);
+        if (options.SupplierPackingListOverrides.Count > 0)
+        {
+            var appliedUnitsKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var appliedCartonKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            IReadOnlyList<DeclaredItem> updatedItems = templateData.DeclaredItems.Select(item =>
+            {
+                string key = OpenXmlCellHelper.NormalizeMaterialCode(item.MaterialCode);
+                if (!options.SupplierPackingListOverrides.TryGetValue(key, out SupplierPackingListOverride? imported))
+                    return item;
+
+                int? nextUnits = item.PackingListUnits;
+                if (imported.Units.HasValue)
+                    nextUnits = appliedUnitsKeys.Add(key) ? imported.Units.Value : 0;
+
+                int nextCartons = item.DeclaredCartons;
+                if (imported.Cartons.HasValue)
+                    nextCartons = appliedCartonKeys.Add(key) ? imported.Cartons.Value : 0;
+
+                return item with
+                {
+                    PackingListUnits = nextUnits,
+                    DeclaredCartons = nextCartons
+                };
+            }).ToList();
+            templateData = templateData with { DeclaredItems = updatedItems };
+        }
 
         QcInspectionReport qcReport;
         bool canReadQc = !string.IsNullOrWhiteSpace(qcPath) && File.Exists(qcPath);
@@ -167,8 +207,23 @@ public static class ReceivingPipeline
         ComparisonSummary summary = DiscrepancyClassifier.CompareMerchandise(templateData.DeclaredItems, physicalItems);
 
         // Enrich discrepancy items with BOM proportional child SKU distribution, canonical packaging, and curves
-        var declMap = templateData.DeclaredItems.ToDictionary(d => OpenXmlCellHelper.NormalizeMaterialCode(d.MaterialCode), StringComparer.OrdinalIgnoreCase);
-        var qcMap = qcReport.Items.Where(q => !q.IsChildSku).ToDictionary(q => OpenXmlCellHelper.NormalizeMaterialCode(q.MaterialCode), StringComparer.OrdinalIgnoreCase);
+        var declMap = new Dictionary<string, DeclaredItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (DeclaredItem declEntry in templateData.DeclaredItems)
+        {
+            string norm = OpenXmlCellHelper.NormalizeMaterialCode(declEntry.MaterialCode);
+            if (norm.Length > 0)
+                declMap.TryAdd(norm, declEntry);
+        }
+
+        var qcMap = new Dictionary<string, QcInspectionItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (QcInspectionItem qcEntry in qcReport.Items)
+        {
+            if (qcEntry.IsChildSku)
+                continue;
+            string norm = OpenXmlCellHelper.NormalizeMaterialCode(qcEntry.MaterialCode);
+            if (norm.Length > 0)
+                qcMap.TryAdd(norm, qcEntry);
+        }
         var enrichedItems = new List<DiscrepancyItem>(summary.Items.Count);
 
         foreach (var item in summary.Items)
@@ -243,6 +298,8 @@ public static class ReceivingPipeline
         return new ReceivingPipelineResult
         {
             ContainerId = containerId,
+            SupplierPackingListPath = options.SupplierPackingListPath,
+            SupplierPackingListOverrides = options.SupplierPackingListOverrides,
             QcReport = qcReport,
             DeclaredItems = templateData.DeclaredItems,
             PhysicalItems = physicalItems,
@@ -296,7 +353,7 @@ public static class ReceivingPipeline
             int physUnits = discItem?.PhysicalUnits ?? (qcItem?.CalculationResult?.CalculatedUnits ?? 0);
             int physCartons = discItem?.PhysicalCartons ?? (qcItem?.CalculationResult?.CalculatedCartons ?? 0);
             int declCartons = decl.DeclaredCartons;
-            int declUnits = decl.DeclaredUnits;
+            int declUnits = decl.PackingListUnits ?? decl.DeclaredUnits;
 
             bool isZeroTotal = physUnits == 0 && declUnits == 0 && physCartons == 0 && declCartons == 0;
             if (isZeroTotal && excludeZeroTotal)

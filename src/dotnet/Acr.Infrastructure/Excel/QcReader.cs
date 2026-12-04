@@ -428,15 +428,9 @@ public static class QcReader
         List<QcInspectionItem> flagged,
         List<string> warnings)
     {
-        if (rowIndex <= 5)
-        {
-            ExtractRowMetadata(cells, metadata);
-            return;
-        }
-
         if (!headerRow.HasValue)
         {
-            if (IsHeaderRow(cells))
+            if (rowIndex >= 4 && IsHeaderRow(cells))
             {
                 headerRow = rowIndex;
                 mapping = BuildColumnMapping(cells.ToDictionary(kv => kv.Key, kv => kv.Value.Text));
@@ -444,6 +438,12 @@ public static class QcReader
                 {
                     warnings.Add("Detectado Formato QC Layout #4 (sin columna 'Bultos Complementos'): se activó la regla de rescate matemático de complementos/sueltas.");
                 }
+                return;
+            }
+
+            if (rowIndex <= 5)
+            {
+                ExtractRowMetadata(cells, metadata);
             }
             return;
         }
@@ -548,10 +548,33 @@ public static class QcReader
 
     private static bool IsHeaderRow(IReadOnlyDictionary<int, QcCellValue> cells)
     {
-        string rowStr = string.Join(" ", cells.OrderBy(kv => kv.Key)
-            .Select(kv => (kv.Value.Text ?? "").ToUpperInvariant()));
-        return rowStr.Contains("MATERIAL", StringComparison.Ordinal) &&
-               (rowStr.Contains("BULTOS", StringComparison.Ordinal) || rowStr.Contains("UNIDADES", StringComparison.Ordinal));
+        bool hasMaterialCol = false;
+        bool hasQuantityOrCartonMetric = false;
+        foreach (QcCellValue cell in cells.Values)
+        {
+            string upper = (cell.Text ?? "").Replace("\r\n", " ", StringComparison.Ordinal)
+                .Replace('\n', ' ')
+                .Trim()
+                .ToUpperInvariant();
+            if (upper.Length == 0)
+                continue;
+
+            if (upper == "MATERIAL" ||
+                (upper.Contains("MATERIAL", StringComparison.Ordinal) &&
+                 !upper.Contains("PROVEEDOR", StringComparison.Ordinal) &&
+                 !upper.Contains("DIFERENCIA", StringComparison.Ordinal)))
+            {
+                hasMaterialCol = true;
+            }
+
+            if (upper.Contains("BULTOS", StringComparison.Ordinal) ||
+                upper.Contains("UNIDADES", StringComparison.Ordinal))
+            {
+                hasQuantityOrCartonMetric = true;
+            }
+        }
+
+        return hasMaterialCol && hasQuantityOrCartonMetric;
     }
 
     private static void MapSingleHeaderCell(int colIdx, string cleaned, Dictionary<string, int> mapping)

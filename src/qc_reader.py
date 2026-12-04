@@ -282,14 +282,19 @@ def read_qc_inspection_file(file_path: str) -> QCInspectionReport:
                 continue
             empty_count = 0
 
-            if r_idx <= 5:
-                _extract_row_metadata(row, metadata)
-                continue
             if header_idx is None:
-                row_str = " ".join(str(c).upper() for c in row if c is not None)
-                if "MATERIAL" in row_str and ("BULTOS" in row_str or "UNIDADES" in row_str):
+                norm_cells = [str(c).replace("\n", " ").strip().upper() for c in row if c is not None]
+                has_mat = any(
+                    c == "MATERIAL" or ("MATERIAL" in c and "PROVEEDOR" not in c and "DIFERENCIA" not in c)
+                    for c in norm_cells
+                )
+                has_metric = any("BULTOS" in c or "UNIDADES" in c for c in norm_cells)
+                if r_idx >= 4 and has_mat and has_metric:
                     header_idx = r_idx
                     mapping = _build_column_mapping(row)
+                    continue
+                if r_idx <= 5:
+                    _extract_row_metadata(row, metadata)
                 continue
 
             record = _parse_row_to_record(r_idx, row, mapping, last_parent)
