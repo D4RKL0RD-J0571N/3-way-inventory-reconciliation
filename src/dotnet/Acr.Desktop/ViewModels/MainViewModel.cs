@@ -185,6 +185,15 @@ public sealed partial class MainViewModel : ObservableObject
     private int _excelExportSubTab;
 
     [ObservableProperty]
+    private bool _includeZeroRowsInExcelStrips = true;
+
+    [ObservableProperty]
+    private ObservableCollection<DiscrepancyItem> _excelPreviewItems = new();
+
+    [ObservableProperty]
+    private string _excelStripsAlignmentSummary = "";
+
+    [ObservableProperty]
     private string _tira1AsAtText = "";
 
     [ObservableProperty]
@@ -659,13 +668,23 @@ public sealed partial class MainViewModel : ObservableObject
         var dlg = new OpenFileDialog
         {
             Filter = "Packing List (Excel, CSV o PDF; imágenes requieren OCR) (*.xls;*.xlsx;*.xlsm;*.csv;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff)|*.xls;*.xlsx;*.xlsm;*.csv;*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff|Todos los archivos (*.*)|*.*",
-            Title = "Seleccionar Packing List del proveedor"
+            Title = "Seleccionar uno o varios Packing Lists del proveedor (Ctrl+Clic)",
+            Multiselect = true
         };
         if (dlg.ShowDialog() == true)
         {
-            SupplierPackingListPath = dlg.FileName;
-            StatusMessage = $"Packing List seleccionado: {Path.GetFileName(dlg.FileName)}";
+            SupplierPackingListPath = string.Join("; ", dlg.FileNames);
+            StatusMessage = dlg.FileNames.Length == 1
+                ? $"Packing List seleccionado: {Path.GetFileName(dlg.FileName)}"
+                : $"Packing Lists seleccionados ({dlg.FileNames.Length}): {string.Join(" + ", dlg.FileNames.Select(Path.GetFileName))}";
         }
+    }
+
+    [RelayCommand]
+    public void ClearSupplierPackingList()
+    {
+        SupplierPackingListPath = "";
+        StatusMessage = "Packing List del proveedor limpiado.";
     }
 
     [RelayCommand]
@@ -690,15 +709,17 @@ public sealed partial class MainViewModel : ObservableObject
                 QcFilePath = QcFilePath,
                 ClosureTemplatePath = ClosureTemplatePath,
                 SafetyGuard = _safetyGuard,
-                ExcludeZeroTotalFromStripsAndBultos = HideZeroTotalItems
+                ExcludeZeroTotalFromStripsAndBultos = false
             };
 
             ReceivingPipelineResult result = ReceivingPipeline.Execute(options);
-            if (!string.IsNullOrWhiteSpace(SupplierPackingListPath))
+            IReadOnlyList<string> packingListPaths = SupplierPackingListReader.ParseFilePaths(SupplierPackingListPath);
+            if (packingListPaths.Count > 0)
             {
-                IReadOnlyList<SupplierPackingListRow> supplierRows = SupplierPackingListReader.Read(SupplierPackingListPath);
+                string joinedPaths = string.Join("; ", packingListPaths);
+                IReadOnlyList<SupplierPackingListRow> supplierRows = SupplierPackingListReader.ReadMany(packingListPaths);
                 var review = new SupplierPackingListReviewWindow(
-                    SupplierPackingListPath,
+                    joinedPaths,
                     supplierRows,
                     result.DeclaredItems,
                     result.QcReport.Items)
@@ -717,7 +738,7 @@ public sealed partial class MainViewModel : ObservableObject
                 {
                     options = options with
                     {
-                        SupplierPackingListPath = SupplierPackingListPath,
+                        SupplierPackingListPath = joinedPaths,
                         SupplierPackingListOverrides = overrides
                     };
                     result = ReceivingPipeline.Execute(options);
@@ -747,10 +768,88 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    partial void OnIncludeZeroRowsInExcelStripsChanged(bool value) => RebuildExcelStripsAndPreview();
+
+    /// <summary>Rebuilds Tira 1/2 paste strips and the Excel preview grid according to alignment mode.</summary>
+    public void RebuildExcelStripsAndPreview()
+    {
+        ExcelPreviewItems.Clear();
+        if (LastReconciliationResult is null)
+        {
+            Tira1AsAtText = "";
+            Tira2AwAyText = "";
+            ExcelStripsAlignmentSummary = "";
+            return;
+        }
+
+        IReadOnlyList<BultosPresentationItem> sourceBultos = LastReconciliationResult.AllBultosItems.Count > 0
+            ? LastReconciliationResult.AllBultosItems
+            : LastReconciliationResult.BultosItems;
+
+        (Tira1AsAtText, Tira2AwAyText) = ReceivingPipeline.FormatPasteStrips(sourceBultos, IncludeZeroRowsInExcelStrips);
+
+        foreach (DiscrepancyItem item in LastReconciliationResult.Comparison.Items)
+        {
+            if (IncludeZeroRowsInExcelStrips || !item.IsZeroTotal)
+                ExcelPreviewItems.Add(item);
+        }
+
+        ExcelStripsAlignmentSummary = BuildAlignmentSummary(LastReconciliationResult.Comparison.Items, IncludeZeroRowsInExcelStrips);
+    }
+
+    private static string BuildAlignmentSummary(IReadOnlyList<DiscrepancyItem> items, bool includeZeroRows)
+    {
+        if (items.Count == 0)
+            return "";
+
+        int total = items.Count;
+        List<int> zeroRows = items
+            .Where(i => i.IsZeroTotal && i.SourceRow > 0)
+            .Select(i => i.SourceRow)
+            .OrderBy(r => r)
+            .ToList();
+        int active = items.Count(i => !i.IsZeroTotal);
+        int firstRow = items.Where(i => i.SourceRow > 0).Select(i => i.SourceRow).DefaultIfEmpty(13).Min();
+        string ranges = FormatRowRanges(zeroRows);
+
+        if (includeZeroRows)
+        {
+            return zeroRows.Count > 0
+                ? $"Pegado 1:1 en CIERRE RECEP desde fila {firstRow}: {total} filas ({active} activos + {zeroRows.Count} en cero que no llegaron: filas {ranges})."
+                : $"Pegado 1:1 en CIERRE RECEP desde fila {firstRow}: {total} filas activas.";
+        }
+
+        return zeroRows.Count > 0
+            ? $"Modo compacto (sin filas en cero): {active} filas activas ({zeroRows.Count} filas en cero omitidas: filas {ranges} — usar solo si eliminó esas filas en Excel)."
+            : $"Modo compacto: {active} filas activas.";
+    }
+
+    private static string FormatRowRanges(IReadOnlyList<int> sortedRows)
+    {
+        if (sortedRows.Count == 0)
+            return "";
+
+        var parts = new List<string>();
+        int start = sortedRows[0];
+        int end = sortedRows[0];
+        for (int i = 1; i < sortedRows.Count; i++)
+        {
+            if (sortedRows[i] == end + 1)
+            {
+                end = sortedRows[i];
+                continue;
+            }
+            parts.Add(start == end ? start.ToString() : $"{start}-{end}");
+            start = sortedRows[i];
+            end = sortedRows[i];
+        }
+        parts.Add(start == end ? start.ToString() : $"{start}-{end}");
+        return string.Join(", ", parts);
+    }
+
     private void PopulateResults(ReceivingPipelineResult result)
     {
-        Tira1AsAtText = result.Tira1AsAtTsv;
-        Tira2AwAyText = result.Tira2AwAyTsv;
+        RebuildExcelStripsAndPreview();
 
         Discrepancies.Clear();
         PrepacksWithBom.Clear();

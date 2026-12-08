@@ -278,6 +278,7 @@ public static class SupplierPackingListMatcher
 
         ResolveUniqueMatches(drafts, declaredByCode, declaredByVendorCode, results, claimedTargets, sharedVendorIndices);
         ResolveSharedVendorGroups(drafts, declaredByVendorCode, results, claimedTargets, sharedVendorIndices);
+        ResolvePrefixMultiTargetMatches(drafts, declaredByCode.Values.ToList(), results, claimedTargets);
         FillRemainingUnmatched(drafts, declaredByCode.Values.ToList(), declaredByVendorCode, results, claimedTargets);
 
         return results.Select(r => r!).ToList();
@@ -631,6 +632,60 @@ public static class SupplierPackingListMatcher
         return found;
     }
 
+    private static void ResolvePrefixMultiTargetMatches(
+        List<RowDraft> drafts,
+        List<DeclaredItem> aggregatedDeclared,
+        MatchedSupplierPackingListGroup?[] results,
+        HashSet<string> claimedTargets)
+    {
+        for (int i = 0; i < drafts.Count; i++)
+        {
+            if (results[i] is not null)
+                continue;
+
+            RowDraft draft = drafts[i];
+            if (draft.NormalizedSupplierCode.Length < 4 || !draft.Units.HasValue || draft.Units.Value <= 0)
+                continue;
+
+            List<DeclaredItem> candidates = aggregatedDeclared
+                .Where(d => d.DeclaredUnits > 0 &&
+                            !claimedTargets.Contains(NormalizeMaterialCode(d.MaterialCode)) &&
+                            MatchesPrefixSplit(d.VendorMaterial, draft.NormalizedSupplierCode))
+                .ToList();
+            if (candidates.Count < 2)
+                continue;
+
+            List<DeclaredItem>? subset = candidates.Sum(c => c.DeclaredUnits) == draft.Units.Value
+                ? candidates
+                : FindUniqueSumSubset(candidates, draft.Units.Value);
+            if (subset is not { Count: >= 2 })
+                continue;
+
+            foreach (DeclaredItem item in subset)
+                claimedTargets.Add(NormalizeMaterialCode(item.MaterialCode));
+
+            string joinedCodes = string.Join(", ", subset.Select(c => c.MaterialCode));
+            results[i] = CreateGroup(
+                draft,
+                "MAT. PROVEEDOR (Multi prefijo)",
+                joinedCodes,
+                "",
+                candidates.Select(c => c.MaterialCode).ToList(),
+                autoAccept: true);
+        }
+    }
+
+    private static bool MatchesPrefixSplit(string? vendorMaterial, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(vendorMaterial))
+            return false;
+
+        string norm = NormalizeMaterialCode(vendorMaterial);
+        return norm.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase) ||
+               norm.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase) ||
+               norm.StartsWith(prefix + " ", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void FillRemainingUnmatched(
         List<RowDraft> drafts,
         List<DeclaredItem> aggregatedDeclared,
@@ -666,12 +721,56 @@ public static class SupplierPackingListMatcher
                     unclaimedFirst.Select(c => c.MaterialCode).ToList(),
                     autoAccept: false);
             }
+            else if (TryFindUniqueDescriptionAndUnitsMatch(draft, aggregatedDeclared, claimedTargets) is DeclaredItem uniqueMatch)
+            {
+                claimedTargets.Add(NormalizeMaterialCode(uniqueMatch.MaterialCode));
+                results[i] = CreateGroup(
+                    draft,
+                    "Descripción + Cant.",
+                    uniqueMatch.MaterialCode,
+                    "",
+                    [uniqueMatch.MaterialCode],
+                    autoAccept: true);
+            }
             else
             {
                 string suggested = FindDescriptionCandidate($"{draft.Description} {draft.Color}", aggregatedDeclared);
                 results[i] = CreateGroup(draft, "", "", suggested, Array.Empty<string>(), autoAccept: false);
             }
         }
+    }
+
+    private static DeclaredItem? TryFindUniqueDescriptionAndUnitsMatch(
+        RowDraft draft,
+        List<DeclaredItem> aggregatedDeclared,
+        HashSet<string> claimedTargets)
+    {
+        if (!draft.Units.HasValue || draft.Units.Value <= 0)
+            return null;
+
+        string source = NormalizeWords($"{draft.Description} {draft.Color}");
+        if (source.Length == 0)
+            return null;
+
+        var sourceWords = source.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var matches = new List<DeclaredItem>();
+        foreach (DeclaredItem item in aggregatedDeclared)
+        {
+            if (item.DeclaredUnits <= 0 || item.DeclaredUnits != draft.Units.Value)
+                continue;
+            if (claimedTargets.Contains(NormalizeMaterialCode(item.MaterialCode)))
+                continue;
+
+            string target = NormalizeWords(item.Description ?? "");
+            var targetWords = target.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+            if (targetWords.Count == 0) continue;
+
+            double score = sourceWords.Intersect(targetWords).Count() / (double)sourceWords.Union(targetWords).Count();
+            if (score >= 0.70)
+                matches.Add(item);
+        }
+
+        return matches.Count == 1 ? matches[0] : null;
     }
 
     private static MatchedSupplierPackingListGroup CreateGroup(

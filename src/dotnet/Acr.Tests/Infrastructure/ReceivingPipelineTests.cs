@@ -390,6 +390,31 @@ public sealed class ReceivingPipelineTests : IDisposable
         Assert.Contains("0\t0\t0", resultWithZeros.Tira2AwAyTsv);
     }
 
+    [Fact]
+    public void FormatPasteStrips_WithInterleavedZeroRows_PreservesExactRowAlignment()
+    {
+        var items = new List<BultosPresentationItem>
+        {
+            new() { CierreRow = 13, MaterialCode = "M1", PhysicalCartons = 2, PhysicalUnits = 100, DeclaredCartons = 2, DeclaredUnits = 100, PackagingExpression = "50" },
+            new() { CierreRow = 14, MaterialCode = "M2_ZERO", PhysicalCartons = 0, PhysicalUnits = 0, DeclaredCartons = 0, DeclaredUnits = 0, PackagingExpression = "0" },
+            new() { CierreRow = 16, MaterialCode = "M3_AFTER_GAP", PhysicalCartons = 3, PhysicalUnits = 150, DeclaredCartons = 3, DeclaredUnits = 150, PackagingExpression = "50" }
+        };
+
+        (string tira1Aligned, string tira2Aligned) = ReceivingPipeline.FormatPasteStrips(items, includeZeroRows: true);
+        string[] lines1 = tira1Aligned.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        string[] lines2 = tira2Aligned.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.Equal(["2\t100", "0\t0", "\t", "3\t150"], lines1);
+        Assert.Equal(["2\t100\t50", "0\t0\t0", "\t\t", "3\t150\t50"], lines2);
+
+        (string tira1Compact, string tira2Compact) = ReceivingPipeline.FormatPasteStrips(items, includeZeroRows: false);
+        string[] compact1 = tira1Compact.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        string[] compact2 = tira2Compact.Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+
+        Assert.Equal(["2\t100", "3\t150"], compact1);
+        Assert.Equal(["2\t100\t50", "3\t150\t50"], compact2);
+    }
+
     private ReceivingPipelineResult RunAndAssertRealPair(
         string qcRelativePath,
         string closureRelativePath,

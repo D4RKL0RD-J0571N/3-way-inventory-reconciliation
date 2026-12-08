@@ -158,6 +158,9 @@ public sealed record DiscrepancyItem
     /// <summary>Aggregated supplier Packing List units for AX output, falling back to invoice units when absent.</summary>
     public int PackingListUnits { get; init; }
 
+    /// <summary>Diferencia entre unidades declaradas en Packing List (AX) y unidades facturadas Pedido 41 (G).</summary>
+    public int PackingListDifferenceUnits => PackingListUnits - DeclaredUnits;
+
     /// <summary>Aggregated physical cartons.</summary>
     public int PhysicalCartons { get; init; }
 

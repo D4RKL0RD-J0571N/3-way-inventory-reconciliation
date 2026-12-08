@@ -237,4 +237,48 @@ public sealed class MainViewModelTests
         Assert.False(vm.Checklist6Bultos);
         Assert.Contains("MONTAJE A CIEGAS", vm.Checklist6Text);
     }
+
+    [Fact]
+    public void MainViewModel_IncludeZeroRowsInExcelStrips_DefaultsTrueAndRegeneratesStripsOnToggle()
+    {
+        var vm = new MainViewModel();
+        Assert.True(vm.IncludeZeroRowsInExcelStrips);
+
+        var items = new List<DiscrepancyItem>
+        {
+            new() { SourceRow = 13, MaterialCode = "1001", DeclaredUnits = 100, PackingListUnits = 100, PhysicalUnits = 100, DeclaredCartons = 2, PhysicalCartons = 2, CanonicalPackaging = "50" },
+            new() { SourceRow = 14, MaterialCode = "1002", DeclaredUnits = 0, PackingListUnits = 0, PhysicalUnits = 0, DeclaredCartons = 0, PhysicalCartons = 0, CanonicalPackaging = "0" },
+            new() { SourceRow = 15, MaterialCode = "1003", DeclaredUnits = 200, PackingListUnits = 200, PhysicalUnits = 200, DeclaredCartons = 4, PhysicalCartons = 4, CanonicalPackaging = "50" }
+        };
+        var bultos = new List<BultosPresentationItem>
+        {
+            new() { CierreRow = 13, MaterialCode = "1001", PhysicalCartons = 2, PhysicalUnits = 100, DeclaredCartons = 2, DeclaredUnits = 100, PackagingExpression = "50" },
+            new() { CierreRow = 14, MaterialCode = "1002", PhysicalCartons = 0, PhysicalUnits = 0, DeclaredCartons = 0, DeclaredUnits = 0, PackagingExpression = "0" },
+            new() { CierreRow = 15, MaterialCode = "1003", PhysicalCartons = 4, PhysicalUnits = 200, DeclaredCartons = 4, DeclaredUnits = 200, PackagingExpression = "50" }
+        };
+
+        vm.LastReconciliationResult = new ReceivingPipelineResult
+        {
+            ContainerId = "IMP-213",
+            QcReport = new QcInspectionReport { FilePath = "qc.xlsm", ContainerId = "IMP-213" },
+            DeclaredItems = Array.Empty<DeclaredItem>(),
+            PhysicalItems = Array.Empty<PhysicalItem>(),
+            Comparison = new ComparisonSummary { Items = items },
+            BultosItems = bultos,
+            AllBultosItems = bultos
+        };
+
+        vm.RebuildExcelStripsAndPreview();
+
+        Assert.Equal(3, vm.ExcelPreviewItems.Count);
+        Assert.Contains("0\t0\t0", vm.Tira2AwAyText);
+        Assert.Contains("Pegado 1:1 en CIERRE RECEP desde fila 13: 3 filas (2 activos + 1 en cero que no llegaron: filas 14).", vm.ExcelStripsAlignmentSummary);
+
+        vm.HideZeroTotalItems = false;
+        vm.IncludeZeroRowsInExcelStrips = false;
+
+        Assert.Equal(2, vm.ExcelPreviewItems.Count);
+        Assert.DoesNotContain("0\t0\t0", vm.Tira2AwAyText);
+        Assert.Contains("Modo compacto (sin filas en cero): 2 filas activas", vm.ExcelStripsAlignmentSummary);
+    }
 }
