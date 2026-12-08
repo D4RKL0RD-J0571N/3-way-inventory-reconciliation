@@ -437,20 +437,26 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="Packing List proveedor (opcional):" FontWeight="SemiBold" FontSize="11"
                                Foreground="#334155" VerticalAlignment="Center" Margin="0,0,8,0"/>
                     <TextBox Grid.Column="1" Text="{Binding SupplierPackingListPath, UpdateSourceTrigger=PropertyChanged}"
                              VerticalAlignment="Center" FontSize="11" Padding="6,4" BorderBrush="#CBD5E1"
-                             ToolTip="Archivo opcional Excel o PDF de la lista de empaque del proveedor. Se revisará y comparará con QC si se cargó."/>
+                             ToolTip="Uno o varios archivos Excel, CSV o PDF del proveedor (separados por ';'). Permite seleccionar múltiples partes (ej. 30A y 30B) con Ctrl+Clic."/>
                     <Button Grid.Column="2" Command="{Binding BrowseSupplierPackingListCommand}"
                             Style="{StaticResource BrowseButtonStyle}" Margin="6,0,0,0"
-                            ToolTip="Seleccionar un packing list del proveedor para revisar sus cantidades y bultos.">
+                            ToolTip="Seleccionar uno o varios packing lists del proveedor (mantenga Ctrl para marcar varios archivos).">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="{StaticResource GeoFolderOpen}" Width="13" Height="13" Stretch="Uniform"
                                   Fill="#475569" Margin="0,0,5,0" VerticalAlignment="Center"/>
                             <TextBlock Text="Examinar..." FontSize="11" FontWeight="Medium" VerticalAlignment="Center"/>
                         </StackPanel>
+                    </Button>
+                    <Button Grid.Column="3" Command="{Binding ClearSupplierPackingListCommand}"
+                            Style="{StaticResource BrowseButtonStyle}" Margin="4,0,0,0"
+                            ToolTip="Limpiar la selección de Packing List del proveedor.">
+                        <TextBlock Text="Limpiar" FontSize="11" FontWeight="Medium" VerticalAlignment="Center"/>
                     </Button>
                 </Grid>
             </Grid>
@@ -1075,11 +1081,12 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
                     <!-- Top Bar: Export Button + SHA-256 Badge -->
-                    <Border Grid.Row="0" Style="{StaticResource DashboardCard}" Margin="0,0,0,10">
+                    <Border Grid.Row="0" Style="{StaticResource DashboardCard}" Margin="0,0,0,8">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -1106,8 +1113,20 @@
                         </Grid>
                     </Border>
 
+                    <!-- Alignment Bar: 1:1 Excel Row Sync -->
+                    <Border Grid.Row="1" Style="{StaticResource DashboardCard}" Background="#F8FAFC" Padding="10,7" Margin="0,0,0,8">
+                        <StackPanel>
+                            <CheckBox Content="Alinear 1:1 con CIERRE RECEP (incluir filas en 0 para pegar directo desde fila 13)"
+                                      IsChecked="{Binding IncludeZeroRowsInExcelStrips}"
+                                      FontWeight="SemiBold" FontSize="11" Foreground="#0F172A"
+                                      ToolTip="Mantiene cada fila en su posición exacta de CIERRE RECEP colocando 0 en los materiales que no llegaron, evitando desfases al pegar Tira 1 y Tira 2 en Excel."/>
+                            <TextBlock Text="{Binding ExcelStripsAlignmentSummary}"
+                                       FontSize="10.5" Foreground="#0369A1" FontWeight="Medium" TextWrapping="Wrap" Margin="20,3,0,0"/>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Tiras de Pegado 1-Click (Bloque 2) -->
-                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                    <Grid Grid.Row="2" Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="*"/>
@@ -1159,18 +1178,32 @@
                     </Grid>
 
                     <!-- Preview DataGrid for Bloque 1 / 2 -->
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredDiscrepancies}" AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal" RowHeight="26" BorderBrush="#E2E8F0" BorderThickness="1">
+                    <DataGrid Grid.Row="3" ItemsSource="{Binding ExcelPreviewItems}" AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal" RowHeight="26" BorderBrush="#E2E8F0" BorderThickness="1">
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow">
+                                <Setter Property="Background" Value="{Binding RowBackgroundColor}"/>
+                            </Style>
+                        </DataGrid.RowStyle>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Fila" Binding="{Binding SourceRow}" Width="50"/>
-                            <DataGridTextColumn Header="Material" Binding="{Binding MaterialCode}" Width="105" FontWeight="SemiBold"/>
+                            <DataGridTemplateColumn Header="Estado" Width="155">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{Binding BadgeBackgroundColor}" BorderBrush="{Binding BadgeBorderColor}" BorderThickness="1" CornerRadius="3" Padding="5,1" Margin="2,0" HorizontalAlignment="Left">
+                                            <TextBlock Text="{Binding DiscrepancyTypeDescription}" Foreground="{Binding BadgeForegroundColor}" FontWeight="Bold" FontSize="10"/>
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Material" Binding="{Binding MaterialCode}" Width="95" FontWeight="SemiBold"/>
                             <DataGridTextColumn Header="Descripción" Binding="{Binding Description}" Width="*"/>
-                            <DataGridTextColumn Header="Bultos AS" Binding="{Binding PhysicalCartons}" Width="75"/>
-                            <DataGridTextColumn Header="Unidades AT" Binding="{Binding PhysicalUnits}" Width="85"/>
-                            <DataGridTextColumn Header="Dif Fís (AU)" Binding="{Binding DifferenceUnits}" Width="80" FontWeight="Bold"/>
-                            <DataGridTextColumn Header="Bultos AW" Binding="{Binding DeclaredCartons}" Width="75"/>
-                            <DataGridTextColumn Header="Unidades AX" Binding="{Binding DeclaredUnits}" Width="85"/>
-                            <DataGridTextColumn Header="Empaque (AY)" Binding="{Binding CanonicalPackaging}" Width="110"/>
-                            <DataGridTextColumn Header="Dif Fact (AZ)" Binding="{Binding DifferenceUnits}" Width="80" FontWeight="Bold"/>
+                            <DataGridTextColumn Header="Bultos AS" Binding="{Binding PhysicalCartons}" Width="70"/>
+                            <DataGridTextColumn Header="Unidades AT" Binding="{Binding PhysicalUnits}" Width="80"/>
+                            <DataGridTextColumn Header="Dif Fís (AU)" Binding="{Binding DifferenceUnits}" Width="75" FontWeight="Bold"/>
+                            <DataGridTextColumn Header="Bultos AW" Binding="{Binding DeclaredCartons}" Width="70"/>
+                            <DataGridTextColumn Header="Unidades AX" Binding="{Binding PackingListUnits}" Width="80"/>
+                            <DataGridTextColumn Header="Empaque (AY)" Binding="{Binding CanonicalPackaging}" Width="105"/>
+                            <DataGridTextColumn Header="Dif PL (AZ)" Binding="{Binding PackingListDifferenceUnits}" Width="75" FontWeight="Bold"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>

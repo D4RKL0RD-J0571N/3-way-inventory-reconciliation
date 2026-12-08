@@ -324,6 +324,152 @@ public sealed class SupplierPackingListTests : IDisposable
         Assert.Equal(["1453179", "1462680", "1453139001"], result.BultosItems.Select(i => i.MaterialCode).ToArray());
     }
 
+    [Fact]
+    public void Read_NingboTopwinCartonNos_ExtractsCartonsAndStillRejectsCtnNoRange()
+    {
+        string path = Path.Combine(_tempRoot, "ningbo_carton_nos.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            wbPart.Workbook.AppendChild(new Sheets()).AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "Packing List" });
+
+            sd.AppendChild(MakeRow(1, ["NINGBO TOPWIN CO.,LTD"]));
+            sd.AppendChild(MakeRow(15, ["Shipping Marks", "Item", "Description", "Quantity", "", "Carton Nos.", "Gross Weight"]));
+            sd.AppendChild(MakeRow(20, ["N/M", "AL694", "BB VASO CON BOQUILLA SUAVE", "960", "pc", "10", "120"]));
+            sd.AppendChild(MakeRow(21, ["N/M", "G617", "CORTA UÑA", "1200", "set", "2", "54"]));
+            sd.AppendChild(MakeRow(22, ["", "", "Total:", "", "12", "12", "174"]));
+            wbPart.Workbook.Save();
+        }
+
+        IReadOnlyList<SupplierPackingListRow> rows = SupplierPackingListReader.Read(path);
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("AL694", rows[0].MaterialCode);
+        Assert.Equal(10, rows[0].Cartons);
+        Assert.Equal("G617", rows[1].MaterialCode);
+        Assert.Equal(2, rows[1].Cartons);
+
+        string rangeCsv = Path.Combine(_tempRoot, "ctn_range.csv");
+        File.WriteAllText(rangeCsv,
+            "Carton Nos.,Item,Description,Quantity,TOTAL CTNS\n" +
+            "18-35,AL694,BB VASO,960,18\n");
+
+        IReadOnlyList<SupplierPackingListRow> rangeRows = SupplierPackingListReader.Read(rangeCsv);
+        Assert.Single(rangeRows);
+        Assert.Equal(18, rangeRows[0].Cartons);
+    }
+
+    [Fact]
+    public void Read_ExcelBlankItemRow_EnrichesCodeFromSiblingInvoiceSheet()
+    {
+        string path = Path.Combine(_tempRoot, "blank_item_enrichment.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            Sheets sheets = wbPart.Workbook.AppendChild(new Sheets());
+
+            WorksheetPart plPart = wbPart.AddNewPart<WorksheetPart>();
+            var plSd = new SheetData();
+            plPart.Worksheet = new Worksheet(plSd);
+            sheets.AppendChild(new Sheet { Id = wbPart.GetIdOfPart(plPart), SheetId = 1, Name = "Packing List" });
+            plSd.AppendChild(MakeRow(15, ["Shipping Marks", "Item", "Description", "Quantity", "", "Carton Nos."]));
+            plSd.AppendChild(MakeRow(20, ["", "", "ARENA PARA GATO 4 KG LAVANDA", "2156", "PCS", "539"]));
+
+            WorksheetPart invPart = wbPart.AddNewPart<WorksheetPart>();
+            var invSd = new SheetData();
+            invPart.Worksheet = new Worksheet(invSd);
+            sheets.AppendChild(new Sheet { Id = wbPart.GetIdOfPart(invPart), SheetId = 2, Name = "Commercial Invoice" });
+            invSd.AppendChild(MakeRow(15, ["Shipping Marks", "Item", "Description", "Quantity", "", "Unite Price@"]));
+            invSd.AppendChild(MakeRow(20, ["", "TN-005", "ARENA PARA GATO 4 KG LAVANDA", "2156", "PCS", "0.97"]));
+
+            wbPart.Workbook.Save();
+        }
+
+        IReadOnlyList<SupplierPackingListRow> rows = SupplierPackingListReader.Read(path);
+
+        SupplierPackingListRow row = Assert.Single(rows);
+        Assert.Equal("TN-005", row.MaterialCode);
+        Assert.Equal(2156, row.Units);
+        Assert.Equal(539, row.Cartons);
+    }
+
+    [Fact]
+    public void MatchRows_BlankSupplierCode_MatchesUniqueDescriptionAndExactUnits()
+    {
+        var supplierRows = new List<SupplierPackingListRow>
+        {
+            new("", "ARENA PARA GATO 4 KG LAVANDA", 2156, 539, "PL!126", "raw")
+        };
+        var declaredItems = new List<DeclaredItem>
+        {
+            new() { MaterialCode = "5021627", VendorMaterial = "TN-005", Description = "ARENA PARA GATO 4 KG LAVANDA", DeclaredUnits = 2156 }
+        };
+
+        IReadOnlyList<MatchedSupplierPackingListGroup> matched =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+
+        MatchedSupplierPackingListGroup group = Assert.Single(matched);
+        Assert.Equal("5021627", group.TargetMaterialCode);
+        Assert.Equal("Descripción + Cant.", group.MatchType);
+        Assert.True(group.AutoAcceptUnits);
+        Assert.True(group.AutoAcceptCartons);
+    }
+
+    [Fact]
+    public void MatchRows_PrefixSplitVendorCode_MatchesMultipleClosureTargetsAndSplitsCartons()
+    {
+        var supplierRows = new List<SupplierPackingListRow>
+        {
+            new("2604-EC915", "LIMA PARA UNAS", 4000, 4, "PL!24", "raw")
+        };
+        var declaredItems = new List<DeclaredItem>
+        {
+            new() { MaterialCode = "1462409", VendorMaterial = "2604-EC915-1", Description = "LIMA PARA UNAS", DeclaredUnits = 2000 },
+            new() { MaterialCode = "1462410", VendorMaterial = "2604-EC915-2", Description = "LIMA PARA UNAS", DeclaredUnits = 2000 }
+        };
+
+        IReadOnlyList<MatchedSupplierPackingListGroup> matched =
+            SupplierPackingListMatcher.MatchRows(supplierRows, declaredItems);
+
+        MatchedSupplierPackingListGroup group = Assert.Single(matched);
+        Assert.Equal("MAT. PROVEEDOR (Multi prefijo)", group.MatchType);
+        Assert.True(group.AutoAcceptUnits);
+        Assert.True(group.AutoAcceptCartons);
+
+        IReadOnlyList<string> parsed = SupplierPackingListMatcher.ParseTargetMaterialCodes(group.TargetMaterialCode);
+        Assert.Equal(["1462409", "1462410"], parsed);
+
+        IReadOnlyDictionary<string, DeclaredItem> declMap = SupplierPackingListMatcher.BuildAggregatedDeclaredMap(declaredItems);
+        IReadOnlyDictionary<string, (int? Units, int? Cartons)> allocated =
+            SupplierPackingListMatcher.AllocateAcrossTargets(parsed, group.Units, group.Cartons, declMap);
+
+        Assert.Equal((2000, 2), allocated["1462409"]);
+        Assert.Equal((2000, 2), allocated["1462410"]);
+    }
+
+    [Fact]
+    public void ReadMany_CombinesMultiplePackingListFilesAndPrefixesSourceLocation()
+    {
+        string pathA = Path.Combine(_tempRoot, "pl_30A.csv");
+        string pathB = Path.Combine(_tempRoot, "pl_30B.csv");
+        File.WriteAllText(pathA, "Item,Description,Quantity,Carton Nos.\nAL694,BB VASO,960,10\n");
+        File.WriteAllText(pathB, "Item,Description,Quantity,Carton Nos.\nG617,CORTA UNA,1200,2\n");
+
+        IReadOnlyList<string> paths = SupplierPackingListReader.ParseFilePaths($"\"{pathA}\"; {pathB}");
+        Assert.Equal(2, paths.Count);
+
+        IReadOnlyList<SupplierPackingListRow> combined = SupplierPackingListReader.ReadMany(paths);
+
+        Assert.Equal(2, combined.Count);
+        Assert.StartsWith("pl_30A.csv | ", combined[0].SourceLocation);
+        Assert.StartsWith("pl_30B.csv | ", combined[1].SourceLocation);
+    }
+
     private static Row MakeRow(uint rowIndex, string[] values)
     {
         var row = new Row { RowIndex = rowIndex };

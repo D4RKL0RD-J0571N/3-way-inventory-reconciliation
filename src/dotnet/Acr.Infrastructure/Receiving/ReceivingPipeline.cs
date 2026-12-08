@@ -86,6 +86,9 @@ public sealed record ReceivingPipelineResult
     /// <summary>Proyección oficial para la hoja 'Bultos' y análisis de empaque.</summary>
     public IReadOnlyList<BultosPresentationItem> BultosItems { get; init; } = Array.Empty<BultosPresentationItem>();
 
+    /// <summary>Lista completa de filas de CIERRE RECEP (incluyendo filas en cero) en orden exacto de hoja Excel.</summary>
+    public IReadOnlyList<BultosPresentationItem> AllBultosItems { get; init; } = Array.Empty<BultosPresentationItem>();
+
     /// <summary>Tira 1 para pegar en Excel columnas AS:AT (Bultos y Unidades de Muelle).</summary>
     public string Tira1AsAtTsv { get; init; } = "";
 
@@ -299,7 +302,7 @@ public static class ReceivingPipeline
             warnings.Add("[MONTAJE A CIEGAS] Se detectó una importación en montaje a ciegas sin datos de control de calidad o descarga física en muelle (Total Físico = 0). Las diferencias representan mercancía pendiente de recepción física y no deben tramitarse como reclamo NCR al proveedor.");
         }
 
-        (IReadOnlyList<BultosPresentationItem> bultosItems, string tira1Tsv, string tira2Tsv) =
+        (IReadOnlyList<BultosPresentationItem> bultosItems, IReadOnlyList<BultosPresentationItem> allBultosItems, string tira1Tsv, string tira2Tsv) =
             BuildBultosAndPasteStrips(templateData, qcReport, summary, options.ExcludeZeroTotalFromStripsAndBultos);
         ProcessingReport report = BuildProcessingReport(containerId, qcReport, templateData, summary, exportResult, warnings);
 
@@ -321,20 +324,73 @@ public static class ReceivingPipeline
             SavedHistoryPath = savedHistoryPath,
             Warnings = warnings,
             BultosItems = bultosItems,
+            AllBultosItems = allBultosItems,
             Tira1AsAtTsv = tira1Tsv,
             Tira2AwAyTsv = tira2Tsv
         };
     }
 
-    private static (IReadOnlyList<BultosPresentationItem> Items, string Tira1Tsv, string Tira2Tsv) BuildBultosAndPasteStrips(
+    /// <summary>Generates Excel paste strips (Tira 1 AS:AT and Tira 2 AW:AY) from CIERRE RECEP rows.</summary>
+    public static (string Tira1AsAtTsv, string Tira2AwAyTsv) FormatPasteStrips(
+        IReadOnlyList<BultosPresentationItem> allItems,
+        bool includeZeroRows)
+    {
+        ArgumentNullException.ThrowIfNull(allItems);
+        var ordered = allItems
+            .OrderBy(i => i.CierreRow > 0 ? i.CierreRow : int.MaxValue)
+            .ToList();
+
+        var tira1Sb = new System.Text.StringBuilder();
+        var tira2Sb = new System.Text.StringBuilder();
+        int previousRow = 0;
+
+        foreach (BultosPresentationItem item in ordered)
+        {
+            if (!includeZeroRows)
+            {
+                if (item.IsZeroTotal)
+                    continue;
+
+                tira1Sb.AppendLine($"{item.PhysicalCartons}\t{item.PhysicalUnits}");
+                tira2Sb.AppendLine($"{item.DeclaredCartons}\t{item.DeclaredUnits}\t{item.PackagingExpression}");
+                continue;
+            }
+
+            if (previousRow > 0 && item.CierreRow > previousRow + 1)
+            {
+                int gap = item.CierreRow - previousRow - 1;
+                for (int g = 0; g < gap; g++)
+                {
+                    tira1Sb.AppendLine("\t");
+                    tira2Sb.AppendLine("\t\t");
+                }
+            }
+
+            if (item.CierreRow > 0)
+                previousRow = item.CierreRow;
+
+            if (item.IsZeroTotal)
+            {
+                tira1Sb.AppendLine("0\t0");
+                tira2Sb.AppendLine("0\t0\t0");
+            }
+            else
+            {
+                tira1Sb.AppendLine($"{item.PhysicalCartons}\t{item.PhysicalUnits}");
+                tira2Sb.AppendLine($"{item.DeclaredCartons}\t{item.DeclaredUnits}\t{item.PackagingExpression}");
+            }
+        }
+
+        return (tira1Sb.ToString(), tira2Sb.ToString());
+    }
+
+    private static (IReadOnlyList<BultosPresentationItem> Items, IReadOnlyList<BultosPresentationItem> AllItems, string Tira1Tsv, string Tira2Tsv) BuildBultosAndPasteStrips(
         ClosureTemplateData templateData,
         QcInspectionReport qcReport,
         ComparisonSummary summary,
         bool excludeZeroTotal = true)
     {
-        var bultosList = new List<BultosPresentationItem>();
-        var tira1Sb = new System.Text.StringBuilder();
-        var tira2Sb = new System.Text.StringBuilder();
+        var allBultosList = new List<BultosPresentationItem>();
 
         var qcMap = new Dictionary<string, QcInspectionItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var q in qcReport.Items)
@@ -366,13 +422,6 @@ public static class ReceivingPipeline
             int declCartons = decl.DeclaredCartons;
             int declUnits = decl.PackingListUnits ?? decl.DeclaredUnits;
 
-            bool isZeroTotal = physUnits == 0 && declUnits == 0 && physCartons == 0 && declCartons == 0;
-            if (isZeroTotal && excludeZeroTotal)
-            {
-                // Al pegar en Excel se ocultan o eliminan materiales que tienen 0: no se incluyen en las tiras ni en bultos
-                continue;
-            }
-
             int curve = templateData.RowCurves.TryGetValue(decl.SourceRow ?? 0, out int rc) && rc > 0
                 ? rc
                 : (qcItem?.CurveSystem is > 0 ? qcItem.CurveSystem.Value : (qcItem?.CurvePhysical ?? 1));
@@ -391,7 +440,7 @@ public static class ReceivingPipeline
                 totalUnits: physUnits != 0 ? physUnits : declUnits,
                 totalCartons: physCartons != 0 ? physCartons : declCartons);
 
-            var bultoItem = new BultosPresentationItem
+            allBultosList.Add(new BultosPresentationItem
             {
                 CierreRow = decl.SourceRow ?? 0,
                 Category = decl.Category ?? qcItem?.Category ?? "",
@@ -410,17 +459,15 @@ public static class ReceivingPipeline
                 DeclaredCartons = declCartons,
                 DeclaredUnits = declUnits,
                 Observation = qcItem?.Observation ?? ""
-            };
-            bultosList.Add(bultoItem);
-
-            // Tira 1: AS:AT (Bultos Físicos \t Unidades Físicas)
-            tira1Sb.AppendLine($"{physCartons}\t{physUnits}");
-
-            // Tira 2: AW:AY (Bultos PL \t Unidades PL \t Empaque)
-            tira2Sb.AppendLine($"{declCartons}\t{declUnits}\t{empaque}");
+            });
         }
 
-        return (bultosList, tira1Sb.ToString(), tira2Sb.ToString());
+        IReadOnlyList<BultosPresentationItem> filteredBultos = excludeZeroTotal
+            ? allBultosList.Where(b => !b.IsZeroTotal).ToList()
+            : allBultosList;
+        (string tira1Tsv, string tira2Tsv) = FormatPasteStrips(allBultosList, includeZeroRows: !excludeZeroTotal);
+
+        return (filteredBultos, allBultosList, tira1Tsv, tira2Tsv);
     }
 
     private static IReadOnlyList<PhysicalItem> MapPhysicalItems(QcInspectionReport qcReport)

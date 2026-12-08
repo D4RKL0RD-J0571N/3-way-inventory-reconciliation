@@ -190,9 +190,14 @@ public sealed class SupplierPackingListReviewWindow : Window
     private DockPanel BuildLayout(string sourceFile, out DataGrid grid, out TextBlock unassignedBanner)
     {
         var root = new DockPanel { Margin = new Thickness(12) };
+        IReadOnlyList<string> sourceFiles = SupplierPackingListReader.ParseFilePaths(sourceFile);
+        string docLabel = sourceFiles.Count > 1
+            ? $"Documentos ({sourceFiles.Count}): {string.Join(" + ", sourceFiles.Select(Path.GetFileName))}"
+            : $"Documento: {Path.GetFileName(sourceFile)}";
+
         var title = new TextBlock
         {
-            Text = $"Documento: {Path.GetFileName(sourceFile)} — Revise la coincidencia (puede escribir o marcar uno o varios códigos SAP en 'Material de cierre', separados por coma).",
+            Text = $"{docLabel} — Revise la coincidencia (puede escribir o marcar uno o varios códigos SAP en 'Material de cierre', separados por coma).",
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 8),
             TextWrapping = TextWrapping.Wrap,
