@@ -237,7 +237,7 @@ public sealed class QcReaderTests : IDisposable
     [InlineData(@"IMP-327\Informacion General\cierre imp 327 Control de calidad.xlsm", "327", 6, 669, 4014, 669, 4014, 0)]
     [InlineData(@"IMP-348\Informacion General\imp 348.xlsm", "348", 1, 620, 620, 620, 620, 0)]
     [InlineData(@"IMP-406\INFORMACION GENERAL\IMP 406.xlsm", "IMP 406.xlsm", 191, 855, 41040, 855, 41040, 150)]
-    [InlineData(@"IMP-84\INFORMACION GENERAL\imp 84.xlsm", "84", 32, 2184, 58324, 2184, 29162, 32)]
+    [InlineData(@"IMP-84\INFORMACION GENERAL\imp 84.xlsm", "84", 32, 2184, 29162, 2184, 29162, 32)]
     [InlineData(@"IMP-244\Información general\IMP244.xlsm", "244", 6, 57, 2795, 57, 2655, 1)]
     [InlineData(@"IMP-188-189\INFORMACIÓN GENERAL\IMP 188-189Control de calidad.xlsm", "188", 16, 8672, 186636, 8672, 156492, 2)]
     [InlineData(@"IMP-88\INFORMACIÓN GENERAL\IMP-88 Control Calidad.xlsm", "88", 8, 839, 5034, 839, 5034, 0)]
@@ -459,6 +459,72 @@ public sealed class QcReaderTests : IDisposable
         Assert.Equal("1423606", report.Items[0].MaterialCode);
         Assert.Equal(1104, report.TotalCalculatedUnits);
         Assert.Equal(23, report.TotalCalculatedCartons);
+    }
+
+    [Fact]
+    public void Read_Imp275DirectAndSharedSubtotalFormulasInUnitsComplement_SuppressesDoubleCounting()
+    {
+        string path = Path.Combine(_tempRoot, "IMP-275_Control_Calidad.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
+        {
+            SheetData sd = InitializeSingleSheetWorkbook(doc, "CONTROL DATA");
+            sd.AppendChild(BuildRow(3, ("I3", "CONTENEDOR"), ("J3", "275"), ("M3", "NACIONALIZACIÓN:"), ("N3", "4100002368")));
+            sd.AppendChild(BuildRow(6,
+                ("B6", "Tarima"), ("C6", "CATEGORIA"), ("D6", "Material proveedor"), ("E6", "Material"),
+                ("F6", "CANTIDAD DE UNIDADES"), ("L6", "UM"), ("M6", "DESCRIPCIÓN"),
+                ("AC6", "BULTOS ENTEROS"), ("AD6", "UNIDADES POR BULTOS COMPLETOS"),
+                ("AE6", "BULTOS COMPLEMENTOS"), ("AF6", "UNIDADES BULTOS COMPLEMENTOS"),
+                ("AG6", "TOTAL DE BULTOS"), ("AH6", "TOTAL DE UNIDADES"), ("AK6", "DIFERENCIA EN UNIDADES")));
+
+            Row row7 = BuildRow(7,
+                ("B7", "1"), ("C7", "JUGUETES"), ("D7", "689-B118"), ("E7", "5035349"),
+                ("F7", "459"), ("L7", "UN"), ("M7", "CARRO FRICCION"),
+                ("AC7", "51"), ("AD7", "9"), ("AG7", "51"), ("AH7", "459"), ("AK7", "0"));
+            row7.AppendChild(new Cell
+            {
+                CellReference = "AF7",
+                CellFormula = new CellFormula("AC7*AD7"),
+                CellValue = new CellValue("459")
+            });
+            sd.AppendChild(row7);
+
+            Row row8 = BuildRow(8,
+                ("B8", "2"), ("C8", "JUGUETES"), ("D8", "689-K13"), ("E8", "5035351"),
+                ("F8", "456"), ("L8", "UN"), ("M8", "CARRO FRICCION CON LUZ Y SONIDO"),
+                ("AC8", "19"), ("AD8", "24"), ("AG8", "19"), ("AH8", "456"), ("AK8", "0"));
+            row8.AppendChild(new Cell
+            {
+                CellReference = "AF8",
+                CellFormula = new CellFormula("AC8*AD8") { FormulaType = CellFormulaValues.Shared, Reference = "AF8:AF9", SharedIndex = 6U },
+                CellValue = new CellValue("456")
+            });
+            sd.AppendChild(row8);
+
+            Row row9 = BuildRow(9,
+                ("B9", "3"), ("C9", "JUGUETES"), ("D9", "1189-99C"), ("E9", "5035712"),
+                ("F9", "504"), ("L9", "UN"), ("M9", "CARRO FRICCION LUZ Y SONIDO"),
+                ("AC9", "21"), ("AD9", "24"), ("AG9", "21"), ("AH9", "504"), ("AK9", "0"));
+            row9.AppendChild(new Cell
+            {
+                CellReference = "AF9",
+                CellFormula = new CellFormula { FormulaType = CellFormulaValues.Shared, SharedIndex = 6U },
+                CellValue = new CellValue("504")
+            });
+            sd.AppendChild(row9);
+
+            doc.WorkbookPart!.Workbook!.Save();
+        }
+
+        QcInspectionReport report = QcReader.Read(path, _testingGuard);
+
+        Assert.Equal(3, report.Items.Count);
+        Assert.Equal(91, report.TotalCalculatedCartons);
+        Assert.Equal(1419, report.TotalCalculatedUnits);
+        Assert.All(report.Items, it =>
+        {
+            Assert.Null(it.UnitsInComplement);
+            Assert.Contains(QuantityEngineFlags.FlagQcFullCartonSubtotalInComplement, it.CalculationResult!.Flags);
+        });
     }
 
     private static SheetData InitializeSingleSheetWorkbook(SpreadsheetDocument doc, string sheetName)

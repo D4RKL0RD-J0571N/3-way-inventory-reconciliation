@@ -137,7 +137,8 @@ public sealed record QcInspectionReport
 /// </summary>
 public static class QcReader
 {
-    private readonly record struct QcCellValue(string? Text, bool IsTruthy);
+    private readonly record struct QcCellValue(string? Text, bool IsTruthy, string? Formula = null);
+    private readonly record struct SharedFormulaMaster(int RowIndex, int ColIndex, string Formula);
 
     private static readonly KeyValuePair<string, string[]>[] FieldKeywords =
     [
@@ -380,6 +381,7 @@ public static class QcReader
         string? lastParent = null;
         int lastRowIndex = 0;
         int emptyCount = 0;
+        var sharedFormulas = new Dictionary<uint, SharedFormulaMaster>();
 
         using OpenXmlReader reader = OpenXmlReader.Create(wsPart);
         while (reader.Read())
@@ -391,7 +393,7 @@ public static class QcReader
             if (ShouldExitForRowGap(rowIndex, ref lastRowIndex, headerRow.HasValue, ref emptyCount))
                 break;
 
-            Dictionary<int, QcCellValue> cells = ExtractRowCells(rowEl, sharedStrings);
+            Dictionary<int, QcCellValue> cells = ExtractRowCells(rowEl, rowIndex, sharedStrings, sharedFormulas);
             if (cells.Count == 0)
             {
                 if (headerRow.HasValue && ++emptyCount >= 15)
@@ -459,7 +461,11 @@ public static class QcReader
             flagged.Add(record);
     }
 
-    private static Dictionary<int, QcCellValue> ExtractRowCells(Row rowEl, IReadOnlyList<string> sharedStrings)
+    private static Dictionary<int, QcCellValue> ExtractRowCells(
+        Row rowEl,
+        int rowIndex,
+        IReadOnlyList<string> sharedStrings,
+        Dictionary<uint, SharedFormulaMaster> sharedFormulas)
     {
         var cells = new Dictionary<int, QcCellValue>();
         int nextCol = 0;
@@ -467,11 +473,41 @@ public static class QcReader
         foreach (Cell cell in rowEl.Elements<Cell>())
         {
             int colIdx = ParseColumnIndex(cell.CellReference?.Value, ref nextCol);
+            string? formula = ResolveCellFormula(cell, rowIndex, colIdx, sharedFormulas);
             if (ReadCellValue(cell, sharedStrings) is QcCellValue val)
-                cells[colIdx] = val;
+                cells[colIdx] = formula is null ? val : val with { Formula = formula };
         }
 
         return cells;
+    }
+
+    private static string? ResolveCellFormula(
+        Cell cell,
+        int rowIndex,
+        int colIdx,
+        Dictionary<uint, SharedFormulaMaster> sharedFormulas)
+    {
+        CellFormula? f = cell.CellFormula;
+        if (f is null)
+            return null;
+
+        bool isShared = f.FormulaType?.Value == CellFormulaValues.Shared;
+        if (!string.IsNullOrWhiteSpace(f.Text))
+        {
+            if (isShared && f.SharedIndex?.Value is uint masterSi)
+                sharedFormulas[masterSi] = new SharedFormulaMaster(rowIndex, colIdx, f.Text);
+            return f.Text;
+        }
+
+        if (isShared && f.SharedIndex?.Value is uint followerSi && sharedFormulas.TryGetValue(followerSi, out SharedFormulaMaster master))
+        {
+            return OpenXmlCellHelper.ShiftFormulaReferences(
+                master.Formula,
+                colIdx - master.ColIndex,
+                rowIndex - master.RowIndex);
+        }
+
+        return null;
     }
 
     private static QcCellValue? ReadCellValue(Cell cell, IReadOnlyList<string> sharedStrings)
@@ -672,7 +708,41 @@ public static class QcReader
         string uom = rawUom.Length > 0 ? rawUom : (IsCellTruthy(cells, mapping, "total_prk") ? "PRK" : "UN");
 
         QcInspectionItem item = BuildItemRecord(rowIndex, cells, mapping, matRaw, desc, tarima, uom, isVs, isChild, lastParent);
-        return item with { CalculationResult = QuantityEngine.CalculateCartonQuantities(BuildCalculationInput(item)) };
+        bool isFullSubtotalFormula = IsFullCartonSubtotalFormula(rowIndex, cells, mapping);
+        CartonCalculationResult calc = QuantityEngine.CalculateCartonQuantities(BuildCalculationInput(item, isFullSubtotalFormula));
+        int? effectiveUnitsComp = calc.Flags.Contains(QuantityEngineFlags.FlagQcFullCartonSubtotalInComplement)
+            ? null
+            : item.UnitsInComplement;
+        return item with
+        {
+            UnitsInComplement = effectiveUnitsComp,
+            CalculationResult = calc
+        };
+    }
+
+    private static bool IsFullCartonSubtotalFormula(
+        int rowIndex,
+        IReadOnlyDictionary<int, QcCellValue> cells,
+        IReadOnlyDictionary<string, int> mapping)
+    {
+        if (!mapping.TryGetValue("full_cartons", out int fullCol) ||
+            !mapping.TryGetValue("units_per_full", out int unitsFullCol) ||
+            !mapping.TryGetValue("units_comp", out int unitsCompCol) ||
+            !cells.TryGetValue(unitsCompCol, out QcCellValue compCell) ||
+            string.IsNullOrWhiteSpace(compCell.Formula))
+        {
+            return false;
+        }
+
+        string normalized = compCell.Formula
+            .Replace(" ", "", StringComparison.Ordinal)
+            .Replace("$", "", StringComparison.Ordinal)
+            .TrimStart('=', '+')
+            .ToUpperInvariant();
+
+        string fullRef = OpenXmlCellHelper.BuildCellRef(fullCol, rowIndex);
+        string unitsFullRef = OpenXmlCellHelper.BuildCellRef(unitsFullCol, rowIndex);
+        return normalized == $"{fullRef}*{unitsFullRef}" || normalized == $"{unitsFullRef}*{fullRef}";
     }
 
     private static QcInspectionItem BuildItemRecord(
@@ -715,7 +785,7 @@ public static class QcReader
         };
     }
 
-    private static CartonCalculationInput BuildCalculationInput(QcInspectionItem item) =>
+    private static CartonCalculationInput BuildCalculationInput(QcInspectionItem item, bool isFullSubtotalFormula = false) =>
         new()
         {
             FullCartons = item.FullCartons,
@@ -728,7 +798,8 @@ public static class QcReader
             Curve = item.CurveSystem is > 0 ? item.CurveSystem : item.CurvePhysical,
             Uom = item.Uom,
             Observation = item.Observation,
-            IsVarianteSuelta = item.IsVarianteSuelta
+            IsVarianteSuelta = item.IsVarianteSuelta,
+            IsComplementFullCartonSubtotalFormula = isFullSubtotalFormula
         };
 
     private static string? GetCellText(

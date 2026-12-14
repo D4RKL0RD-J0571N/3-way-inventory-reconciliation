@@ -254,7 +254,7 @@ def parse_quality_control_boms(qc_source: Any) -> Tuple[Dict[str, List[Dict]], D
                 col_bultos_enteros = c_idx
             elif 'unidades por bulto' in v_low or 'unidades por bultos' in v_low:
                 col_unid_enteros = c_idx
-            elif 'bultos complemento' in v_low:
+            elif 'bultos complemento' in v_low and 'unidad' not in v_low and 'unid' not in v_low:
                 col_bultos_comp = c_idx
             elif 'unidades bultos complemento' in v_low or 'unidades complemento' in v_low:
                 col_unid_comp = c_idx
@@ -309,17 +309,27 @@ def parse_quality_control_boms(qc_source: Any) -> Tuple[Dict[str, List[Dict]], D
 
         assigned_part = part_materials.get(m_clean, "A" if detected_parts else "")
 
+        b_ent_val = clean_number(row[col_bultos_enteros]) if col_bultos_enteros and col_bultos_enteros < len(row) else 0.0
+        u_ent_val = clean_number(row[col_unid_enteros]) if col_unid_enteros and col_unid_enteros < len(row) else 0.0
+        b_comp_val = clean_number(row[col_bultos_comp]) if col_bultos_comp and col_bultos_comp < len(row) else 0.0
+        u_comp_val = clean_number(row[col_unid_comp]) if col_unid_comp and col_unid_comp < len(row) else 0.0
+        rep_bultos_val = clean_number(row[col_bultos]) if col_bultos < len(row) else 0.0
+        rep_unid_val = clean_number(row[col_unidades]) if col_unidades < len(row) else 0.0
+        full_sub = b_ent_val * u_ent_val
+        if b_comp_val == 0.0 and full_sub > 0 and u_comp_val == full_sub and rep_unid_val == full_sub and (rep_bultos_val == 0.0 or rep_bultos_val == b_ent_val):
+            u_comp_val = 0.0
+
         qc_details[m_clean] = {
             'desc': clean_string(row[col_desc]) if col_desc < len(row) else '',
             'um': clean_string(row[col_um]).upper() if col_um < len(row) else 'PRK',
             'qty': clean_number(row[col_qty]) if col_qty < len(row) else 0.0,
             'curve': clean_int(row[col_curva]) if col_curva < len(row) else 12,
-            'bultos': clean_number(row[col_bultos]) if col_bultos < len(row) else 0.0,
-            'unidades': clean_number(row[col_unidades]) if col_unidades < len(row) else 0.0,
-            'bultos_enteros': clean_number(row[col_bultos_enteros]) if col_bultos_enteros and col_bultos_enteros < len(row) else 0.0,
-            'unidades_por_bulto_entero': clean_number(row[col_unid_enteros]) if col_unid_enteros and col_unid_enteros < len(row) else 0.0,
-            'bultos_complementos': clean_number(row[col_bultos_comp]) if col_bultos_comp and col_bultos_comp < len(row) else 0.0,
-            'unidades_por_bulto_comp': clean_number(row[col_unid_comp]) if col_unid_comp and col_unid_comp < len(row) else 0.0,
+            'bultos': rep_bultos_val,
+            'unidades': rep_unid_val,
+            'bultos_enteros': b_ent_val,
+            'unidades_por_bulto_entero': u_ent_val,
+            'bultos_complementos': b_comp_val,
+            'unidades_por_bulto_comp': u_comp_val,
             'total_prk': clean_number(row[col_total_prk]) if col_total_prk and col_total_prk < len(row) else 0.0,
             'part': assigned_part,
         }

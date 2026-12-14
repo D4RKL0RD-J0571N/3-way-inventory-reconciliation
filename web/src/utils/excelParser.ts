@@ -523,6 +523,9 @@ export function parseQualityControlWorkbook(wbOrBuffer: ArrayBuffer | XLSX.WorkB
     const assignedPart = partMaterials[mClean] ?? (detectedParts.length > 0 ? 'A' : '');
     const existing = qcDetails[mClean];
 
+    const effectiveUnitsPerComp =
+      calc.effectiveCompCartons > 0 ? (unitsInComp ?? 0) : calc.effectiveCompUnits;
+
     if (existing) {
       // Accumulate split-pallet duplicate rows cleanly instead of overwriting
       existing.qty += qty;
@@ -533,7 +536,7 @@ export function parseQualityControlWorkbook(wbOrBuffer: ArrayBuffer | XLSX.WorkB
         existing.unidades_por_bulto_entero = unitsPerFull;
       }
       existing.bultos_complementos += calc.effectiveCompCartons;
-      existing.unidades_por_bulto_comp += calc.effectiveCompUnits;
+      existing.unidades_por_bulto_comp += effectiveUnitsPerComp;
       existing.loose_units += calc.looseUnits;
       existing.total_prk += totalPrk;
       if (obsText && !existing.observations.includes(obsText)) {
@@ -553,7 +556,7 @@ export function parseQualityControlWorkbook(wbOrBuffer: ArrayBuffer | XLSX.WorkB
         bultos_enteros: fullCartons,
         unidades_por_bulto_entero: unitsPerFull,
         bultos_complementos: calc.effectiveCompCartons,
-        unidades_por_bulto_comp: calc.effectiveCompUnits,
+        unidades_por_bulto_comp: effectiveUnitsPerComp,
         loose_units: calc.looseUnits,
         total_prk: totalPrk,
         part: assignedPart,

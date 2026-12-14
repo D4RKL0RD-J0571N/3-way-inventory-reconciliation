@@ -521,6 +521,75 @@ public sealed class ReceivingPipelineTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void Execute_Imp275FullCartonSubtotalInComplement_ProducesExactSingleCountAndCleanEmpaqueStrips()
+    {
+        string qcPath = Path.Combine(_tempRoot, "IMP-275_Control_Calidad.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(qcPath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            Sheets sheets = wbPart.Workbook.AppendChild(new Sheets());
+            sheets.AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CONTROL DATA" });
+
+            WriteInlineRow(sd, 3, [(8, "CONTENEDOR"), (9, "275")]);
+            WriteInlineRow(sd, 6, [
+                (1, "Tarima"), (2, "CATEGORIA"), (3, "Material proveedor"), (4, "Material"),
+                (5, "CANTIDAD DE UNIDADES"), (11, "UM"), (12, "DESCRIPCIÓN"),
+                (28, "BULTOS ENTEROS"), (29, "UNIDADES POR BULTOS COMPLETOS"),
+                (30, "BULTOS COMPLEMENTOS"), (31, "UNIDADES BULTOS COMPLEMENTOS"),
+                (32, "TOTAL DE BULTOS"), (33, "TOTAL DE UNIDADES"), (36, "DIFERENCIA EN UNIDADES")
+            ]);
+            WriteInlineRow(sd, 7, [
+                (1, "1"), (2, "JUGUETES"), (3, "689-B118"), (4, "5035349"),
+                (5, "459"), (11, "UN"), (12, "CARRO FRICCION"),
+                (28, "51"), (29, "9"), (31, "459"), (32, "51"), (33, "459"), (36, "0")
+            ]);
+            WriteInlineRow(sd, 8, [
+                (1, "2"), (2, "JUGUETES"), (3, "1189-99C"), (4, "5035712"),
+                (5, "504"), (11, "UN"), (12, "CARRO FRICCION LUZ Y SONIDO"),
+                (28, "21"), (29, "24"), (31, "504"), (32, "21"), (33, "504"), (36, "0")
+            ]);
+            wbPart.Workbook.Save();
+        }
+
+        string closurePath = Path.Combine(_tempRoot, "IMP-275.xlsx");
+        using (SpreadsheetDocument doc = SpreadsheetDocument.Create(closurePath, SpreadsheetDocumentType.Workbook))
+        {
+            WorkbookPart wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            WorksheetPart wsPart = wbPart.AddNewPart<WorksheetPart>();
+            var sd = new SheetData();
+            wsPart.Worksheet = new Worksheet(sd);
+            Sheets sheets = wbPart.Workbook.AppendChild(new Sheets());
+            sheets.AppendChild(new Sheet { Id = wbPart.GetIdOfPart(wsPart), SheetId = 1, Name = "CIERRE RECEP" });
+
+            WriteInlineRow(sd, 1, [(0, "CONTENEDOR"), (1, "IMP-275")]);
+            WriteInlineRow(sd, 12, [(2, "Categoría"), (3, "MAT. PROVEEDOR"), (4, "MATERIAL"), (6, "CANTIDAD PEDIDO 41"), (48, "Bultos según Paking List"), (53, "Curva"), (54, "UM")]);
+            WriteInlineRow(sd, 13, [(2, "JUGUETES"), (3, "689-B118"), (4, "5035349"), (6, "459"), (48, "51"), (53, "1"), (54, "UN")]);
+            WriteInlineRow(sd, 14, [(2, "JUGUETES"), (3, "1189-99C"), (4, "5035712"), (6, "504"), (48, "21"), (53, "1"), (54, "UN")]);
+            wbPart.Workbook.Save();
+        }
+
+        ReceivingPipelineResult res = ReceivingPipeline.Execute(new ReceivingPipelineOptions
+        {
+            QcFilePath = qcPath,
+            ClosureTemplatePath = closurePath,
+            SafetyGuard = _testingGuard,
+            ExcludeZeroTotalFromStripsAndBultos = false
+        });
+
+        Assert.Equal(963, res.Comparison.TotalDeclaredUnits);
+        Assert.Equal(963, res.Comparison.TotalPhysicalUnits);
+        Assert.Equal(0, res.Comparison.NetUnitDifference);
+        Assert.Equal(0, res.Comparison.DiscrepantMaterialsCount);
+        Assert.Equal("51\t459\r\n21\t504\r\n".Replace("\r\n", Environment.NewLine), res.Tira1AsAtTsv);
+        Assert.Equal("51\t459\t9\r\n21\t504\t24\r\n".Replace("\r\n", Environment.NewLine), res.Tira2AwAyTsv);
+    }
+
     private static void WriteInlineRow(SheetData sd, int rowIdx, (int ColIdx, string Val)[] values)
     {
         var row = new Row { RowIndex = checked((uint)rowIdx) };

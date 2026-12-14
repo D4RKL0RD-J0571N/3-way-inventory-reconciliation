@@ -34,6 +34,9 @@ public static class QuantityEngineFlags
 
     /// <summary>Packaging string loose addition equals the compound product total (IMP-192 total repetition ambiguity).</summary>
     public const string FlagPackagingTotalRepetitionAmbiguity = "PACKAGING_TOTAL_REPETITION_AMBIGUITY";
+
+    /// <summary>Complement units column repeated the full-carton subtotal (FullCartons * UnitsPerFullCarton) with zero complement cartons and was ignored to prevent double counting.</summary>
+    public const string FlagQcFullCartonSubtotalInComplement = "QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT";
 }
 
 /// <summary>
@@ -128,6 +131,9 @@ public sealed record CartonCalculationInput
 
     /// <summary>True when the row is marked as a loose variant ("VARIANTE SUELTA").</summary>
     public bool IsVarianteSuelta { get; init; }
+
+    /// <summary>True when the worksheet formula in the complement-units cell explicitly multiplies FullCartons * UnitsPerFullCarton (e.g., =AC7*AD7).</summary>
+    public bool IsComplementFullCartonSubtotalFormula { get; init; }
 }
 
 /// <summary>

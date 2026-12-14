@@ -542,4 +542,47 @@ public sealed class QuantityEngineTests
 
         Assert.Equal("0", res);
     }
+
+    [Fact]
+    public void Imp275RepeatedFullCartonSubtotalInComplement_DoesNotDoubleUnits_AndPreservesGenuineEqualComplementRescue()
+    {
+        // IMP-275 pattern: 51 full cartons * 9 units = 459; operator placed =AC7*AD7 (459) in 'UNIDADES BULTOS COMPLEMENTOS'
+        // with blank 'BULTOS COMPLEMENTOS', Total Bultos = 51, Total Unidades = 459, Diferencia = 0.
+        CartonCalculationResult imp275 = QuantityEngine.CalculateCartonQuantities(new CartonCalculationInput
+        {
+            FullCartons = 51,
+            UnitsPerFullCarton = 9,
+            ComplementCartons = null,
+            UnitsInComplement = 459,
+            ReportedTotalCartons = 51,
+            ReportedTotalUnits = 459,
+            ReportedDiff = 0,
+            Curve = 459,
+            Uom = "UN"
+        });
+
+        Assert.Equal(51, imp275.CalculatedCartons);
+        Assert.Equal(459, imp275.CalculatedUnits);
+        Assert.Equal(0, imp275.ComplementCartonsUsed);
+        Assert.Equal(0, imp275.ComplementUnits);
+        Assert.Equal(0, imp275.FormulaDiscrepancy);
+        Assert.Contains(QuantityEngineFlags.FlagQcFullCartonSubtotalInComplement, imp275.Flags);
+        Assert.DoesNotContain(QuantityEngineFlags.FlagQcComplementWithoutCartonCount, imp275.Flags);
+
+        // Counter-case: 1 full carton of 12 + genuine 12 loose/complement units where ReportedTotalUnits = 24
+        CartonCalculationResult genuineDouble = QuantityEngine.CalculateCartonQuantities(new CartonCalculationInput
+        {
+            FullCartons = 1,
+            UnitsPerFullCarton = 12,
+            ComplementCartons = null,
+            UnitsInComplement = 12,
+            ReportedTotalCartons = 1,
+            ReportedTotalUnits = 24,
+            ReportedDiff = 0,
+            Uom = "UN"
+        });
+
+        Assert.Equal(24, genuineDouble.CalculatedUnits);
+        Assert.Contains(QuantityEngineFlags.FlagQcComplementWithoutCartonCount, genuineDouble.Flags);
+    }
 }

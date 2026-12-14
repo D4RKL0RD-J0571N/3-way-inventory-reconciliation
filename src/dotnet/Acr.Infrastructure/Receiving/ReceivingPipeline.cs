@@ -240,10 +240,8 @@ public static class ReceivingPipeline
                 ? rc
                 : (qc?.CurveSystem is > 0 ? qc.CurveSystem.Value : (qc?.CurvePhysical ?? 12));
 
-            int fullCartons = qc?.FullCartons ?? (qc?.CalculationResult?.FullCartonsUsed ?? (curve > 0 ? item.PhysicalUnits / curve : item.PhysicalCartons));
-            int unitsPerFull = qc?.UnitsPerFullCarton ?? (qc?.CalculationResult?.UnitsPerFullCartonUsed ?? curve);
-            int compCartons = qc?.ComplementCartons ?? (qc?.CalculationResult?.ComplementCartonsUsed ?? 0);
-            int unitsInComp = qc?.UnitsInComplement ?? (qc?.CalculationResult?.ComplementUnits ?? 0);
+            (int fullCartons, int unitsPerFull, int compCartons, int unitsInComp) =
+                ResolvePackagingBreakdown(qc, curve, item.PhysicalUnits, item.PhysicalCartons);
 
             string canonicalPack = QuantityEngine.FormatPackagingExpression(
                 fullCartons,
@@ -426,10 +424,8 @@ public static class ReceivingPipeline
                 ? rc
                 : (qcItem?.CurveSystem is > 0 ? qcItem.CurveSystem.Value : (qcItem?.CurvePhysical ?? 1));
 
-            int fullCartons = qcItem?.FullCartons ?? (qcItem?.CalculationResult?.FullCartonsUsed ?? (curve > 0 ? physUnits / curve : physCartons));
-            int unitsPerFull = qcItem?.UnitsPerFullCarton ?? (qcItem?.CalculationResult?.UnitsPerFullCartonUsed ?? curve);
-            int compCartons = qcItem?.ComplementCartons ?? (qcItem?.CalculationResult?.ComplementCartonsUsed ?? 0);
-            int unitsInComp = qcItem?.UnitsInComplement ?? (qcItem?.CalculationResult?.ComplementUnits ?? 0);
+            (int fullCartons, int unitsPerFull, int compCartons, int unitsInComp) =
+                ResolvePackagingBreakdown(qcItem, curve, physUnits, physCartons);
 
             string empaque = QuantityEngine.FormatPackagingExpression(
                 fullCartons,
@@ -468,6 +464,28 @@ public static class ReceivingPipeline
         (string tira1Tsv, string tira2Tsv) = FormatPasteStrips(allBultosList, includeZeroRows: !excludeZeroTotal);
 
         return (filteredBultos, allBultosList, tira1Tsv, tira2Tsv);
+    }
+
+    private static (int FullCartons, int UnitsPerFull, int CompCartons, int UnitsInComp) ResolvePackagingBreakdown(
+        QcInspectionItem? qc,
+        int curve,
+        int physUnits,
+        int physCartons)
+    {
+        int fullCartons = qc?.CalculationResult?.FullCartonsUsed
+            ?? qc?.FullCartons
+            ?? (curve > 0 ? physUnits / curve : physCartons);
+        int unitsPerFull = qc?.CalculationResult?.UnitsPerFullCartonUsed
+            ?? qc?.UnitsPerFullCarton
+            ?? curve;
+        int compCartons = qc?.CalculationResult?.ComplementCartonsUsed
+            ?? qc?.ComplementCartons
+            ?? 0;
+        int unitsInComp = compCartons > 0
+            ? (qc?.UnitsInComplement ?? (qc?.CalculationResult is { ComplementCartonsUsed: > 0 } cr ? cr.ComplementUnits / cr.ComplementCartonsUsed : 0))
+            : (qc?.CalculationResult?.ComplementUnits ?? qc?.UnitsInComplement ?? 0);
+
+        return (fullCartons, unitsPerFull, compCartons, unitsInComp);
     }
 
     private static IReadOnlyList<PhysicalItem> MapPhysicalItems(QcInspectionReport qcReport)

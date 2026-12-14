@@ -249,10 +249,18 @@ public static class ClosureExporter
 
             discMap.TryGetValue(norm, out DiscrepancyItem? disc);
             int curve = item.CurveSystem is > 0 ? item.CurveSystem.Value : (item.CurvePhysical ?? 1);
-            int fullCartons = item.FullCartons ?? (item.CalculationResult?.FullCartonsUsed ?? (curve > 0 ? (disc?.PhysicalUnits ?? 0) / curve : (disc?.PhysicalCartons ?? 0)));
-            int unitsPerFull = item.UnitsPerFullCarton ?? (item.CalculationResult?.UnitsPerFullCartonUsed ?? curve);
-            int compCartons = item.ComplementCartons ?? (item.CalculationResult?.ComplementCartonsUsed ?? 0);
-            int unitsInComp = item.UnitsInComplement ?? (item.CalculationResult?.ComplementUnits ?? 0);
+            int fullCartons = item.CalculationResult?.FullCartonsUsed
+                ?? item.FullCartons
+                ?? (curve > 0 ? (disc?.PhysicalUnits ?? 0) / curve : (disc?.PhysicalCartons ?? 0));
+            int unitsPerFull = item.CalculationResult?.UnitsPerFullCartonUsed
+                ?? item.UnitsPerFullCarton
+                ?? curve;
+            int compCartons = item.CalculationResult?.ComplementCartonsUsed
+                ?? item.ComplementCartons
+                ?? 0;
+            int unitsInComp = compCartons > 0
+                ? (item.UnitsInComplement ?? (item.CalculationResult is { ComplementCartonsUsed: > 0 } cr ? cr.ComplementUnits / cr.ComplementCartonsUsed : 0))
+                : (item.CalculationResult?.ComplementUnits ?? item.UnitsInComplement ?? 0);
 
             string empaque = QuantityEngine.FormatPackagingExpression(
                 fullCartons,

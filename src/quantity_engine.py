@@ -70,6 +70,7 @@ FLAG_UNEVEN_PREPACK_CURVE = "UNEVEN_PREPACK_CURVE"
 FLAG_NEGATIVE_REPORTED_DIFF = "NEGATIVE_REPORTED_DIFF"
 FLAG_QC_OBSERVATION_ADJUSTMENT = "QC_OBSERVATION_ADJUSTMENT"
 FLAG_EMPTY_COMPLEMENT_CARTONS = "EMPTY_COMPLEMENT_CARTONS"
+FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT = "QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT"
 
 
 def _clean_str(val: Any) -> str:
@@ -148,14 +149,35 @@ def parse_packaging_expression(expr: Any) -> ParsedPackaging:
     return ParsedPackaging(raw_string=raw)
 
 
+def _is_repeated_full_carton_subtotal(
+    comp_d: int,
+    full_cartons: int,
+    full_units: int,
+    reported_total_cartons: Optional[int],
+    reported_total_units: Optional[int],
+    reported_diff: Optional[int],
+) -> bool:
+    """Detect when complement units repeat FullCartons * UnitsPerFullCarton (e.g. =AC7*AD7)."""
+    if full_units <= 0 or comp_d != full_units:
+        return False
+    no_extra_carton = reported_total_cartons is None or reported_total_cartons == full_cartons
+    reported_matches_full = reported_total_units is not None and reported_total_units == full_units
+    no_negative_diff = reported_diff is None or reported_diff >= 0
+    return no_extra_carton and reported_matches_full and no_negative_diff
+
+
 def _calculate_complements(
     c: Optional[int],
     d: Optional[int],
     a: int,
-    reported_total_cartons: Optional[int]
+    full_units: int = 0,
+    reported_total_cartons: Optional[int] = None,
+    reported_total_units: Optional[int] = None,
+    reported_diff: Optional[int] = None,
 ) -> Tuple[int, int, List[str]]:
     """
-    Calculate complement cartons and units, handling the Excel 0-multiplier bug.
+    Calculate complement cartons and units, handling the Excel 0-multiplier bug
+    while suppressing repeated full-carton subtotals (IMP-275).
     Returns: (complement_cartons, complement_units, flags).
     """
     flags: List[str] = []
@@ -166,6 +188,12 @@ def _calculate_complements(
         return comp_c, comp_c * comp_d, flags
 
     if (c is None or comp_c == 0) and comp_d > 0:
+        if _is_repeated_full_carton_subtotal(
+            comp_d, a, full_units, reported_total_cartons, reported_total_units, reported_diff
+        ):
+            flags.append(FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT)
+            return 0, 0, flags
+
         flags.append(FLAG_QC_COMPLEMENT_WITHOUT_CARTON_COUNT)
         if reported_total_cartons is not None and reported_total_cartons == a:
             return 0, comp_d, flags
@@ -287,7 +315,13 @@ def calculate_carton_quantities(inp: CartonCalculationInput) -> CartonCalculatio
     full_units = a * b
 
     comp_c, comp_u, comp_flags = _calculate_complements(
-        inp.complement_cartons, inp.units_in_complement, a, inp.reported_total_cartons
+        inp.complement_cartons,
+        inp.units_in_complement,
+        a,
+        full_units,
+        inp.reported_total_cartons,
+        inp.reported_total_units,
+        inp.reported_diff,
     )
     flags.extend(comp_flags)
 
@@ -319,6 +353,11 @@ def calculate_carton_quantities(inp: CartonCalculationInput) -> CartonCalculatio
         explanation += (
             f" [Alerta: {comp_u} unidades complementarias rescatadas; "
             "en Excel se habrían multiplicado por cero]."
+        )
+    elif FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT in flags:
+        explanation += (
+            f" [Nota: La columna de unidades complemento repite el subtotal de bultos enteros ({full_units} u) "
+            "sin bultos complementos; se omitió para evitar doble conteo]."
         )
 
     return CartonCalculationResult(

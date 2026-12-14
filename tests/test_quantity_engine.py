@@ -19,7 +19,8 @@ from src.quantity_engine import (
     FLAG_UNEVEN_PREPACK_CURVE,
     FLAG_NEGATIVE_REPORTED_DIFF,
     FLAG_QC_OBSERVATION_ADJUSTMENT,
-    FLAG_EMPTY_COMPLEMENT_CARTONS
+    FLAG_EMPTY_COMPLEMENT_CARTONS,
+    FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT,
 )
 
 
@@ -144,6 +145,26 @@ class TestCartonCalculationEngine:
         assert res.calculated_cartons == 6
         assert res.calculated_packs == 100
         assert res.loose_units == 0
+
+    def test_imp275_repeated_full_carton_subtotal_in_complement_not_doubled(self):
+        """IMP-275: =AC7*AD7 placed in UNIDADES BULTOS COMPLEMENTOS must not double physical units."""
+        inp = CartonCalculationInput(
+            full_cartons=51,
+            units_per_full_carton=9,
+            complement_cartons=None,
+            units_in_complement=459,
+            reported_total_cartons=51,
+            reported_total_units=459,
+            reported_diff=0,
+            curve=459,
+            uom="UN",
+        )
+        res = calculate_carton_quantities(inp)
+        assert res.calculated_cartons == 51
+        assert res.calculated_units == 459
+        assert res.formula_discrepancy == 0
+        assert FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT in res.flags
+        assert FLAG_QC_COMPLEMENT_WITHOUT_CARTON_COUNT not in res.flags
         assert res.formula_discrepancy == 0
         assert FLAG_QC_COMPLEMENT_WITHOUT_CARTON_COUNT in res.flags
         assert FLAG_NEGATIVE_REPORTED_DIFF in res.flags
@@ -274,3 +295,23 @@ class TestCartonCalculationEngine:
         assert res.calculated_cartons == 6
         assert res.calculated_packs == 100
         assert res.loose_units == 0
+
+    def test_imp275_repeated_full_carton_subtotal_in_complement_not_doubled(self):
+        """IMP-275: =AC7*AD7 placed in UNIDADES BULTOS COMPLEMENTOS must not double physical units."""
+        inp = CartonCalculationInput(
+            full_cartons=51,
+            units_per_full_carton=9,
+            complement_cartons=None,
+            units_in_complement=459,
+            reported_total_cartons=51,
+            reported_total_units=459,
+            reported_diff=0,
+            curve=459,
+            uom="UN",
+        )
+        res = calculate_carton_quantities(inp)
+        assert res.calculated_cartons == 51
+        assert res.calculated_units == 459
+        assert res.formula_discrepancy == 0
+        assert FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT in res.flags
+        assert FLAG_QC_COMPLEMENT_WITHOUT_CARTON_COUNT not in res.flags

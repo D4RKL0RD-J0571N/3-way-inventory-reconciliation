@@ -17,6 +17,7 @@ import openpyxl
 from src.quantity_engine import (
     CartonCalculationInput,
     CartonCalculationResult,
+    FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT,
     calculate_carton_quantities,
 )
 
@@ -225,6 +226,8 @@ def _parse_row_to_record(
         is_variante_suelta=rec.is_variante_suelta
     )
     rec.calculation_result = calculate_carton_quantities(calc_inp)
+    if FLAG_QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT in rec.calculation_result.flags:
+        rec.units_in_complement = None
     return rec
 
 

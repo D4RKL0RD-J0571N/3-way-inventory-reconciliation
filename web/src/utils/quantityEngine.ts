@@ -15,6 +15,7 @@ export const QUANTITY_FLAGS = {
   NEGATIVE_REPORTED_DIFF: 'NEGATIVE_REPORTED_DIFF',
   QC_OBSERVATION_ADJUSTMENT: 'QC_OBSERVATION_ADJUSTMENT',
   EMPTY_COMPLEMENT_CARTONS: 'EMPTY_COMPLEMENT_CARTONS',
+  QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT: 'QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT',
 } as const;
 
 export function parsePackagingExpression(val: unknown): PackagingBreakdown {
@@ -228,6 +229,7 @@ export function calculateCartonQuantities(input: CartonCalcInput): CartonCalcRes
 
   const a = input.fullCartons || 0;
   const b = input.unitsPerFull || 0;
+  const fullUnits = a * b;
   const compC = input.compCartons ?? 0;
   const compD = input.unitsInComp ?? 0;
 
@@ -235,23 +237,35 @@ export function calculateCartonQuantities(input: CartonCalcInput): CartonCalcRes
   let effCompU = 0;
   let looseUnits = 0;
 
+  const isRepeatedFullSubtotal =
+    fullUnits > 0 &&
+    compD === fullUnits &&
+    (input.reportedTotalCartons === null || input.reportedTotalCartons === a) &&
+    input.reportedTotalUnits !== null &&
+    input.reportedTotalUnits === fullUnits &&
+    (input.reportedDiff === null || input.reportedDiff >= 0);
+
   if (compC > 0 && compD > 0) {
     effCompC = compC;
     effCompU = compC * compD;
   } else if ((input.compCartons === null || compC === 0) && compD > 0) {
-    // Complement rescue rule (exact Acr.Core parity — crucial for IMP-207 Layout #4!)
-    flags.push(QUANTITY_FLAGS.QC_COMPLEMENT_WITHOUT_CARTON_COUNT);
-    if (input.reportedTotalCartons !== null && input.reportedTotalCartons === a) {
-      effCompC = 0;
-      effCompU = compD;
-      looseUnits = compD;
-    } else if (input.reportedTotalCartons !== null && input.reportedTotalCartons === a + 1) {
-      effCompC = 1;
-      effCompU = compD;
+    if (isRepeatedFullSubtotal) {
+      flags.push(QUANTITY_FLAGS.QC_FULL_CARTON_SUBTOTAL_IN_COMPLEMENT);
     } else {
-      effCompC = a > 0 ? 0 : 1;
-      effCompU = compD;
-      if (effCompC === 0) looseUnits = compD;
+      // Complement rescue rule (exact Acr.Core parity — crucial for IMP-207 Layout #4!)
+      flags.push(QUANTITY_FLAGS.QC_COMPLEMENT_WITHOUT_CARTON_COUNT);
+      if (input.reportedTotalCartons !== null && input.reportedTotalCartons === a) {
+        effCompC = 0;
+        effCompU = compD;
+        looseUnits = compD;
+      } else if (input.reportedTotalCartons !== null && input.reportedTotalCartons === a + 1) {
+        effCompC = 1;
+        effCompU = compD;
+      } else {
+        effCompC = a > 0 ? 0 : 1;
+        effCompU = compD;
+        if (effCompC === 0) looseUnits = compD;
+      }
     }
   } else if (compC > 0 && compD === 0) {
     flags.push(QUANTITY_FLAGS.EMPTY_COMPLEMENT_CARTONS);
@@ -259,7 +273,6 @@ export function calculateCartonQuantities(input: CartonCalcInput): CartonCalcRes
     effCompU = 0;
   }
 
-  const fullUnits = a * b;
   let calcUnits = fullUnits + effCompU;
   let calcCartons = a + effCompC;
 

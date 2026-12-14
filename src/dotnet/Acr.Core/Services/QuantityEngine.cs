@@ -295,8 +295,15 @@ public static class QuantityEngine
             int b = input.UnitsPerFullCarton ?? 0;
             int fullUnits = a * b;
 
-            (int compC, int compU, List<string> flags) =
-                CalculateComplements(input.ComplementCartons, input.UnitsInComplement, a, input.ReportedTotalCartons);
+            (int compC, int compU, List<string> flags) = CalculateComplements(
+                input.ComplementCartons,
+                input.UnitsInComplement,
+                a,
+                fullUnits,
+                input.ReportedTotalCartons,
+                input.ReportedTotalUnits,
+                input.ReportedDiff,
+                input.IsComplementFullCartonSubtotalFormula);
 
             int totUnits = fullUnits + compU;
             int totCartons = a + compC;
@@ -333,7 +340,11 @@ public static class QuantityEngine
         int? c,
         int? d,
         int fullCartons,
-        int? reportedTotalCartons)
+        int fullUnits,
+        int? reportedTotalCartons,
+        int? reportedTotalUnits,
+        int? reportedDiff,
+        bool isFullSubtotalFormula)
     {
         checked
         {
@@ -346,6 +357,13 @@ public static class QuantityEngine
 
             if ((c is null || compC == 0) && compD > 0)
             {
+                if (IsRepeatedFullCartonSubtotal(
+                    compD, fullCartons, fullUnits, reportedTotalCartons, reportedTotalUnits, reportedDiff, isFullSubtotalFormula))
+                {
+                    flags.Add(QuantityEngineFlags.FlagQcFullCartonSubtotalInComplement);
+                    return (0, 0, flags);
+                }
+
                 // Regla operativa: Bultos complementos es cero o vacío y unidades complemento > 0.
                 // La operación cambia a sumar directamente compD (unidades complementos) sin multiplicar por cero.
                 flags.Add(QuantityEngineFlags.FlagQcComplementWithoutCartonCount);
@@ -364,6 +382,28 @@ public static class QuantityEngine
 
             return (0, 0, flags);
         }
+    }
+
+    private static bool IsRepeatedFullCartonSubtotal(
+        int compD,
+        int fullCartons,
+        int fullUnits,
+        int? reportedTotalCartons,
+        int? reportedTotalUnits,
+        int? reportedDiff,
+        bool isFullSubtotalFormula)
+    {
+        if (isFullSubtotalFormula)
+            return true;
+
+        if (fullUnits <= 0 || compD != fullUnits)
+            return false;
+
+        bool noExtraComplementCarton = !reportedTotalCartons.HasValue || reportedTotalCartons.Value == fullCartons;
+        bool reportedMatchesFullOnly = reportedTotalUnits.HasValue && reportedTotalUnits.Value == fullUnits;
+        bool noNegativeReportedDiff = !reportedDiff.HasValue || reportedDiff.Value >= 0;
+
+        return noExtraComplementCarton && reportedMatchesFullOnly && noNegativeReportedDiff;
     }
 
     private static ParsedPackaging? TryApplyPackagingFallback(
@@ -462,6 +502,11 @@ public static class QuantityEngine
         {
             baseText += $" [Alerta: {compUnits} unidades complementarias rescatadas; " +
                         "en Excel se habrían multiplicado por cero].";
+        }
+        else if (flags.Contains(QuantityEngineFlags.FlagQcFullCartonSubtotalInComplement))
+        {
+            baseText += $" [Nota: La columna de unidades complemento repite el subtotal de bultos enteros ({fullUnits} u) " +
+                        "sin bultos complementos; se omitió para evitar doble conteo].";
         }
 
         return baseText;
